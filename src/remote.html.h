@@ -763,6 +763,34 @@ const char* htmlTemplate = R"rawliteral(
           xhttp.send();
         }
 
+        function openPositionModal() {
+          const currentSteps = document.getElementById("currentSteps").textContent;
+          document.getElementById("positionInput").value = currentSteps;
+          document.getElementById("positionModal").style.display = "block";
+        }
+
+        function updateMotorPosition() {
+          const value = document.getElementById("positionInput").value;
+          if (!value || isNaN(value) || parseInt(value) < 0) {
+            alert("Invalid position value.");
+            return;
+          }
+          const xhttp = new XMLHttpRequest();
+          xhttp.onreadystatechange = function () {
+            if (this.readyState == 4) {
+              document.getElementById("positionModal").style.display = "none";
+              if (this.status == 200) {
+                refreshStatus();
+              } else {
+                alert("Failed to set position: " + this.responseText);
+              }
+            }
+          };
+          xhttp.open("POST", "/set_position", true);
+          xhttp.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+          xhttp.send("position=" + encodeURIComponent(parseInt(value)));
+        }
+
         function updateendstop() {
           const input1 = document.getElementById("endstopInput1").value;
           const input2 = document.getElementById("endstopInput2").value;
@@ -852,6 +880,20 @@ const char* htmlTemplate = R"rawliteral(
           <div id="modalButtons" class="modal-buttons"></div>
         </div>
       </div>
+      <div id="positionModal" class="modal">
+        <div class="modal-content">
+          <span class="close" onclick="document.getElementById('positionModal').style.display='none'">&times;</span>
+          <div class="modal-title">Set Motor Position</div>
+          <div>
+            <label for="positionInput">Current position (steps):</label>
+            <input type="number" id="positionInput" min="0" />
+          </div>
+          <div class="modal-buttons">
+            <button class="btn" onclick="updateMotorPosition()">SET</button>
+            <button class="btn" onclick="document.getElementById('positionModal').style.display='none'">CANCEL</button>
+          </div>
+        </div>
+      </div>
       <div id="endstopModal" class="modal">
         <div class="modal-content">
           <span class="close" onclick="document.getElementById('endstopModal').style.display='none'">&times;</span>
@@ -874,6 +916,7 @@ const char* htmlTemplate = R"rawliteral(
         <p>Version: <span>{{VERSION}}</span></p>
         {{DISCONNECT_LINK}}
         <a href="javascript:openendstopModal()">Set Endstop</a>
+        <a href="javascript:openPositionModal()">Set Position</a>
       </footer>
     </body>
   </html>

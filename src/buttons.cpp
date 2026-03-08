@@ -2,6 +2,7 @@
 Button button1(BUTTON1_PIN), button2(BUTTON2_PIN), button3(BUTTON3_PIN), button4(BUTTON4_PIN), button5(BUTTON5_PIN);
 
 
+
 static uint32_t upButtonPressedTime = 0;
 
 u_int16_t adjustingUnset() {
@@ -11,6 +12,7 @@ u_int16_t adjustingUnset() {
   refreshTuningScreen();
   return adjustPosition;
 }
+
 
 u_int16_t unsetEndstopAdjustment() {
   settingEndstop = false;
@@ -24,6 +26,7 @@ u_int16_t unsetEndstopAdjustment() {
   preferences.putInt(ENDSTOP_KEY, stepper_endstop_steps);
   return settingEndstop;
 }
+
 
 void adjusting_button_loop() {
   if (button3.read() == Button::PRESSED) {

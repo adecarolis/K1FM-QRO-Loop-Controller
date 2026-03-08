@@ -31,7 +31,7 @@ extern bool settingFrequency;
 extern bool settingEndstop;
 
 uint16_t adjustingSet();
-void setRigctldActive(bool isOn);
+void setWfwebActive(bool isOn);
 void setAutoMemorySelection(bool isOn);
 void menu_loop();
 

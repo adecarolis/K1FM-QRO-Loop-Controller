@@ -52,6 +52,7 @@ void printEndstop() {
   lcd.print(stepper_endstop_steps);
 }
 
+
 void printCapacity() {
   lcd.setCursor(6,0);
   lcd.print("       ");

@@ -1,4 +1,5 @@
 #include "memories.h"
+#include "automation.h"
 
 StepData memoryArray[MEMORY_MAX_SIZE];
 u_int16_t previewMemoryIndex = 0;
@@ -172,8 +173,8 @@ void selectMemoryByIndex(u_int16_t index) {
     
     currentFrequency = memoryArray[currentMemoryIndex].khz;
     
-    if (rigctldActive) {
-        setFrequencyByRigctld(currentFrequency);
+    if (wfwebActive) {
+        setFrequencyByWfweb(currentFrequency);
     }
 
     #ifdef DEBUG

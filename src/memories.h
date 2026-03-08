@@ -16,7 +16,7 @@
 #define ENDSTOP_KEY "endstop"
 #define MEMORY_MAX_SIZE 50
 #define AUTOMATIC_MEMORY_SELECTION_KEY "auto_mem"
-#define RIGCTLD_ACTIVE_KEY "rigctld_on"
+#define RIGCTLD_ACTIVE_KEY "rigctld_on"  // Kept for backward compatibility
 struct StepData {
     long steps;
     u_int32_t khz;
@@ -29,6 +29,7 @@ extern u_int32_t currentFrequency;
 extern u_int16_t memoryArraySize;
 extern u_int16_t previewMemoryIndex;
 extern bool automaticMemorySelection;
+extern bool wfwebActive;
 extern bool adjusting;
 extern u_int16_t adjustPosition;
 

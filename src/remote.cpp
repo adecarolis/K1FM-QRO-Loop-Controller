@@ -3,6 +3,7 @@
 #include "version.h"
 #include <Preferences.h>
 #include "automation.h"
+#include "menu.h"
 
 WebServer server(80);
 
@@ -21,8 +22,7 @@ String getHtmlContent() {
         if (WiFi.getMode() == WIFI_MODE_AP) {
             String savedSsid = preferences.getString(SSID_KEY, "");
             String savedPassword = preferences.getString(PASSWORD_KEY, "");
-            String savedRigctld_host = preferences.getString(RIGCTLD_HOST_KEY, "");
-            u_int16_t savedRigctld_port = preferences.getUInt(RIGCTLD_PORT_KEY, 4532);
+            String savedWfwebUrl = preferences.getString(WFWEB_URL_KEY, "http://radio.k1fm.us:8081/api/v1/radio");
             htmlContent.replace("{{AP_MODE_SETUP}}", R"rawliteral(
               <div class="section" id="apModeSetup">
                 <h2>WiFi Setup</h2>
@@ -31,10 +31,8 @@ String getHtmlContent() {
                   <input type="text" id="ssid" name="ssid" value=")rawliteral" + savedSsid + R"rawliteral(" required style="padding: 8px; border-radius: 5px; border: 1px solid #ccc;">
                   <label for="password" style="font-weight: bold;">Password:</label>
                   <input type="password" id="password" name="password" value=")rawliteral" + savedPassword + R"rawliteral(" required style="padding: 8px; border-radius: 5px; border: 1px solid #ccc;">
-                  <label for="rigctld_host" style="font-weight: bold;">Rigctld Host:</label>
-                  <input type="text" id="rigctld_host" name="rigctld_host" value=")rawliteral" + savedRigctld_host + R"rawliteral(" required style="padding: 8px; border-radius: 5px; border: 1px solid #ccc;">
-                  <label for="rigctld_port" style="font-weight: bold;">Rigctld Port:</label>
-                  <input type="text" id="rigctld_port" name="rigctld_port" value=")rawliteral" + savedRigctld_port + R"rawliteral(" required style="padding: 8px; border-radius: 5px; border: 1px solid #ccc;">
+                  <label for="wfweb_url" style="font-weight: bold;">wfview API URL:</label>
+                  <input type="text" id="wfweb_url" name="wfweb_url" value=")rawliteral" + savedWfwebUrl + R"rawliteral(" required style="padding: 8px; border-radius: 5px; border: 1px solid #ccc;">
                   <button type="submit" class="btn save-button" style="align-self: flex-start;">Connect</button>
                 </form>
               </div>
@@ -152,7 +150,7 @@ void handleStatusCommand() {
   json += "\",\"endstopSteps\":";
   json += String(stepper_endstop_steps);
   json += ",\"rigctldActive\":";
-  json += rigctldActive ? "true" : "false";
+  json += wfwebActive ? "true" : "false";
   json += ",\"automaticMemorySelection\":";
   json += automaticMemorySelection ? "true" : "false";
   json += "}";
@@ -200,25 +198,25 @@ void handleMemoryAutoCommand() {
 void handleRigctldControlCommand() {
   String command = server.pathArg(0);
   if (command == "true") {
-    setRigctldActive(true);
+    setWfwebActive(true);
   } else if (command == "false") {
-    setRigctldActive(false);
+    setWfwebActive(false);
   } else {
     server.send(400, "application/json", "{\"status\":\"ERROR\",\"description\":\"Invalid command\"}");
   }
   String json = "{\"status\":\"OK\",\"rigctldActive\":";
-  json += rigctldActive ? "true" : "false";
+  json += wfwebActive ? "true" : "false";
   json += "}";
   server.send(200, "application/json", json);
 }
 
 void handleTuningCommand() {
-  if (!rigctldActive) {
+  if (!wfwebActive) {
     server.send(400, "application/json", "{\"status\":\"ERROR\",\"description\":\"RIG control not active\"}");
     return;
   }
   bool measureOnly = server.pathArg(0) == "swr";
-  float SWR = findMinimumSWRByRigctld(measureOnly);
+  float SWR = findMinimumSWRByWfweb(measureOnly);
   String json = "{\"status\":\"OK\",\"SWR\":";
   json += String(SWR, 1);
   json += "}";
@@ -236,17 +234,14 @@ void handleSetupWifi() {
   if (server.method() == HTTP_POST) {
     String newSsid = server.arg("ssid");
     String newPassword = server.arg("password");
-    String newRigctldHost = server.arg("rigctld_host");
-    u_int16_t newRigctldPort = server.arg("rigctld_port").toInt();
+    String newWfwebUrl = server.arg("wfweb_url");
     #ifdef DEBUG
     Serial.print("Received WiFi setup: ");
     Serial.print(newSsid);
     Serial.print(" ");
     Serial.print(newPassword);
     Serial.print(" ");
-    Serial.print(newRigctldHost);
-    Serial.print(" ");
-    Serial.println(newRigctldPort);
+    Serial.println(newWfwebUrl);
     #endif
 
     if (newSsid.isEmpty() || newPassword.isEmpty()) {
@@ -256,15 +251,13 @@ void handleSetupWifi() {
 
     preferences.putString(SSID_KEY, newSsid);
     preferences.putString(PASSWORD_KEY, newPassword);
-    preferences.putString(RIGCTLD_HOST_KEY, newRigctldHost);
-    preferences.putUInt(RIGCTLD_PORT_KEY, newRigctldPort);
+    preferences.putString(WFWEB_URL_KEY, newWfwebUrl);
     preferences.putBool("connect_to_wifi", true);
 
     String html = "<html><body><h1>WiFi Settings Saved</h1>";
     html += "<p>SSID: " + newSsid + "</p>";
     html += "<p>Password: " + newPassword + "</p>";
-    html += "<p>Rigctld Host: " + newRigctldHost + "</p>";
-    html += "<p>Rigctld Port: " + String(newRigctldPort) + "</p>";
+    html += "<p>wfview API URL: " + newWfwebUrl + "</p>";
     html += "<p>The controller will restart now.</p>";
     html += "</body></html>";
     server.send(200, "text/html", html);
@@ -301,6 +294,256 @@ void handleUpdateendstop() {
 void handleGetEndstop() {
   int currentEndstop = preferences.getInt(ENDSTOP_KEY, 0); // Retrieve as integer
   server.send(200, "text/plain", String(currentEndstop));
+}
+
+void handleSetPosition() {
+  if (server.method() == HTTP_POST) {
+    String newPosition = server.arg("position");
+    int positionValue = newPosition.toInt();
+    if (newPosition.isEmpty() || positionValue < 0 || (stepper_endstop_steps > 0 && positionValue > stepper_endstop_steps)) {
+      server.send(400, "text/plain", "Invalid position value");
+      return;
+    }
+    stepper.setCurrentPosition(positionValue);
+    stepper_programmed_steps = positionValue;
+    storeLong(STEPS_KEY, positionValue);
+    server.send(200, "text/plain", "Position updated successfully");
+  } else {
+    server.send(405, "text/plain", "Method Not Allowed");
+  }
+}
+
+// ============================================================
+// REST API v1
+// ============================================================
+
+static void apiJson(int code, const String& body) {
+    server.send(code, "application/json", body);
+}
+
+// GET /api/v1/status
+void handleApiGetStatus() {
+    String json = "{";
+    json += "\"currentSteps\":"    + String(stepper.currentPosition());
+    json += ",\"currentFrequency\":"+ String(currentFrequency);
+    json += ",\"currentMemory\":"   + String(currentMemoryIndex);
+    json += ",\"capacity\":\""      + String(calculatePF(stepper.currentPosition()), 2) + "\"";
+    json += ",\"endstopSteps\":"    + String(stepper_endstop_steps);
+    json += ",\"wfwebActive\":"     + String(wfwebActive ? "true" : "false");
+    json += ",\"automaticMemorySelection\":" + String(automaticMemorySelection ? "true" : "false");
+    json += "}";
+    apiJson(200, json);
+}
+
+// GET /api/v1/memories
+void handleApiGetMemories() {
+    String json = "[";
+    for (size_t i = 0; i < memoryArraySize; ++i) {
+        if (i > 0) json += ",";
+        json += "{\"index\":"  + String(i);
+        json += ",\"khz\":"    + String(memoryArray[i].khz);
+        json += ",\"steps\":"  + String(memoryArray[i].steps);
+        json += ",\"selected\":" + String(currentMemoryIndex == i ? "true" : "false");
+        json += "}";
+    }
+    json += "]";
+    apiJson(200, json);
+}
+
+// POST /api/v1/memories  — add or update a single memory
+// Body: {"khz":14200,"steps":15000}
+void handleApiSaveMemory() {
+    String body = server.arg("plain");
+    float khz   = extractJsonFloat(body, "khz");
+    float steps = extractJsonFloat(body, "steps");
+    if (khz <= 0 || steps < 0) {
+        apiJson(400, "{\"error\":\"Invalid khz or steps\"}");
+        return;
+    }
+    addMemory((long)steps, (u_int32_t)khz);
+    apiJson(200, "{\"status\":\"OK\"}");
+}
+
+// PUT /api/v1/memories  — replace ALL memories (bulk import)
+// Body: [{"khz":14200,"steps":15000},...]
+void handleApiImportMemories() {
+    String body = server.arg("plain");
+    if (body.isEmpty()) {
+        apiJson(400, "{\"error\":\"Empty body\"}");
+        return;
+    }
+    // Wipe existing memories
+    memoryArraySize = 0;
+    for (size_t i = 0; i < MEMORY_MAX_SIZE; i++) {
+        memoryArray[i].steps = 0;
+        memoryArray[i].khz   = 0;
+    }
+    // Parse each {...} object in the array
+    int pos = 0, imported = 0;
+    while (pos < (int)body.length() && imported < MEMORY_MAX_SIZE) {
+        int objStart = body.indexOf('{', pos);
+        if (objStart < 0) break;
+        int objEnd = body.indexOf('}', objStart);
+        if (objEnd < 0) break;
+        String obj  = body.substring(objStart, objEnd + 1);
+        float  khz  = extractJsonFloat(obj, "khz");
+        float  steps = extractJsonFloat(obj, "steps");
+        if (khz > 0 && steps >= 0) {
+            memoryArray[imported].khz   = (u_int32_t)khz;
+            memoryArray[imported].steps = (long)steps;
+            imported++;
+        }
+        pos = objEnd + 1;
+    }
+    memoryArraySize = imported;
+    std::sort(memoryArray, memoryArray + memoryArraySize,
+              [](const StepData& a, const StepData& b) { return a.khz < b.khz; });
+    storeMemories();
+    apiJson(200, "{\"imported\":" + String(imported) + "}");
+}
+
+// GET /api/v1/memories/{index}
+void handleApiGetMemory() {
+    int index = server.pathArg(0).toInt();
+    if (index < 0 || (size_t)index >= memoryArraySize) {
+        apiJson(404, "{\"error\":\"Memory not found\"}");
+        return;
+    }
+    String json = "{\"index\":"   + String(index);
+    json += ",\"khz\":"           + String(memoryArray[index].khz);
+    json += ",\"steps\":"         + String(memoryArray[index].steps);
+    json += ",\"selected\":"      + String(currentMemoryIndex == (size_t)index ? "true" : "false");
+    json += "}";
+    apiJson(200, json);
+}
+
+// PUT /api/v1/memories/{index}  — update a single memory in-place
+// Body: {"khz":14200,"steps":15000}
+void handleApiUpdateMemory() {
+    int index = server.pathArg(0).toInt();
+    if (index < 0 || (size_t)index >= memoryArraySize) {
+        apiJson(404, "{\"error\":\"Memory not found\"}");
+        return;
+    }
+    String body  = server.arg("plain");
+    float  khz   = extractJsonFloat(body, "khz");
+    float  steps = extractJsonFloat(body, "steps");
+    if (khz <= 0 || steps < 0) {
+        apiJson(400, "{\"error\":\"Invalid khz or steps\"}");
+        return;
+    }
+    memoryArray[index].khz   = (u_int32_t)khz;
+    memoryArray[index].steps = (long)steps;
+    storeMemories();
+    apiJson(200, "{\"status\":\"OK\"}");
+}
+
+// DELETE /api/v1/memories/{index}
+void handleApiDeleteMemory() {
+    int index = server.pathArg(0).toInt();
+    if (index < 0 || (size_t)index >= memoryArraySize) {
+        apiJson(404, "{\"error\":\"Memory not found\"}");
+        return;
+    }
+    currentMemoryIndex = index;
+    deleteMemory();
+    apiJson(200, "{\"status\":\"OK\"}");
+}
+
+// POST /api/v1/memories/{index}/select  — move motor to memory position
+void handleApiSelectMemory() {
+    int index = server.pathArg(0).toInt();
+    if (index < 0 || (size_t)index >= memoryArraySize) {
+        apiJson(404, "{\"error\":\"Memory not found\"}");
+        return;
+    }
+    selectMemoryByIndex(index);
+    String json = "{\"status\":\"OK\"";
+    json += ",\"currentSteps\":" + String(stepper_programmed_steps);
+    json += ",\"khz\":"           + String(memoryArray[index].khz);
+    json += "}";
+    apiJson(200, json);
+}
+
+// GET /api/v1/settings
+void handleApiGetSettings() {
+    String json = "{";
+    json += "\"endstopSteps\":"          + String(stepper_endstop_steps);
+    json += ",\"wfwebUrl\":\""           + wfweb_base_url + "\"";
+    json += ",\"wfwebActive\":"          + String(wfwebActive ? "true" : "false");
+    json += ",\"automaticMemorySelection\":" + String(automaticMemorySelection ? "true" : "false");
+    json += "}";
+    apiJson(200, json);
+}
+
+// PUT /api/v1/settings  — update one or more settings
+// Body: {"endstopSteps":22000,"wfwebUrl":"...","wfwebActive":true,"automaticMemorySelection":false}
+void handleApiUpdateSettings() {
+    String body = server.arg("plain");
+    if (body.isEmpty()) {
+        apiJson(400, "{\"error\":\"Empty body\"}");
+        return;
+    }
+    float endstop = extractJsonFloat(body, "endstopSteps");
+    if (endstop > 0) {
+        stepper_endstop_steps = (u_int16_t)endstop;
+        preferences.putInt(ENDSTOP_KEY, stepper_endstop_steps);
+    }
+    String wfwebUrl = extractJsonString(body, "wfwebUrl");
+    if (!wfwebUrl.isEmpty()) {
+        wfweb_base_url = wfwebUrl;
+        preferences.putString(WFWEB_URL_KEY, wfwebUrl);
+    }
+    if (body.indexOf("\"wfwebActive\"") >= 0)
+        setWfwebActive(extractJsonBool(body, "wfwebActive"));
+    if (body.indexOf("\"automaticMemorySelection\"") >= 0)
+        setAutoMemorySelection(extractJsonBool(body, "automaticMemorySelection"));
+    apiJson(200, "{\"status\":\"OK\"}");
+}
+
+// POST /api/v1/step/{direction}/{n}  — jog motor
+void handleApiStep() {
+    String direction = server.pathArg(0);
+    int    n         = server.pathArg(1).toInt();
+    if (n <= 0) {
+        apiJson(400, "{\"error\":\"Invalid step count\"}");
+        return;
+    }
+    stepper_keep_enabled();
+    if (direction == "increase")
+        stepper_programmed_steps = constrain(stepper_programmed_steps + n, 0, stepper_endstop_steps);
+    else if (direction == "decrease")
+        stepper_programmed_steps = constrain(stepper_programmed_steps - n, 0, stepper_endstop_steps);
+    else {
+        apiJson(400, "{\"error\":\"direction must be increase or decrease\"}");
+        return;
+    }
+    stepper.moveTo(stepper_programmed_steps);
+    apiJson(200, "{\"status\":\"OK\",\"currentSteps\":" + String(stepper_programmed_steps) + "}");
+}
+
+// POST /api/v1/tune
+void handleApiTune() {
+    if (!wfwebActive) {
+        apiJson(400, "{\"error\":\"Radio control not active\"}");
+        return;
+    }
+    float SWR = findMinimumSWRByWfweb(false);
+    String json = "{\"status\":\"OK\"";
+    json += ",\"SWR\":"          + String(SWR, 1);
+    json += ",\"currentSteps\":" + String(stepper.currentPosition());
+    json += "}";
+    apiJson(200, json);
+}
+
+// POST /api/v1/swr
+void handleApiSwr() {
+    if (!wfwebActive) {
+        apiJson(400, "{\"error\":\"Radio control not active\"}");
+        return;
+    }
+    float SWR = findMinimumSWRByWfweb(true);
+    apiJson(200, "{\"status\":\"OK\",\"SWR\":" + String(SWR, 1) + "}");
 }
 
 void setupWebServer() {
@@ -410,7 +653,24 @@ void setupWebServer() {
     server.on(UriBraces("/rigctld_control/{}"), handleRigctldControlCommand);
     server.on("/disconnect_wifi", handleDisconnectWifi);
     server.on("/update_endstop", handleUpdateendstop);
-    server.on("/get_endstop", handleGetEndstop); // Add handler for retrieving the endstop value
+    server.on("/get_endstop", handleGetEndstop);
+    server.on("/set_position", handleSetPosition);
+
+    // REST API v1
+    server.on("/api/v1/status",                             HTTP_GET,    handleApiGetStatus);
+    server.on("/api/v1/memories",                           HTTP_GET,    handleApiGetMemories);
+    server.on("/api/v1/memories",                           HTTP_POST,   handleApiSaveMemory);
+    server.on("/api/v1/memories",                           HTTP_PUT,    handleApiImportMemories);
+    server.on(UriBraces("/api/v1/memories/{}"),             HTTP_GET,    handleApiGetMemory);
+    server.on(UriBraces("/api/v1/memories/{}"),             HTTP_PUT,    handleApiUpdateMemory);
+    server.on(UriBraces("/api/v1/memories/{}"),             HTTP_DELETE, handleApiDeleteMemory);
+    server.on(UriBraces("/api/v1/memories/{}/select"),      HTTP_POST,   handleApiSelectMemory);
+    server.on("/api/v1/settings",                           HTTP_GET,    handleApiGetSettings);
+    server.on("/api/v1/settings",                           HTTP_PUT,    handleApiUpdateSettings);
+    server.on(UriBraces("/api/v1/step/{}/{}"),              HTTP_POST,   handleApiStep);
+    server.on("/api/v1/tune",                               HTTP_POST,   handleApiTune);
+    server.on("/api/v1/swr",                                HTTP_POST,   handleApiSwr);
+
     server.on("/", sendHtml);
 
     server.begin();

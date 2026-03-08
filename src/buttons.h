@@ -21,7 +21,7 @@ extern Button button3;
 extern Button button4;
 extern Button button5;
 
-u_int16_t adjustingUnset(); 
+u_int16_t adjustingUnset();
 void button_loop();
 
 #endif

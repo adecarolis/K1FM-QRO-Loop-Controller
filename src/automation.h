@@ -1,28 +1,33 @@
 #ifndef AUTOMATION_H
 #define AUTOMATION_H
 
-#include <WiFiClient.h>
+#include <HTTPClient.h>
 #include "memories.h"
 #include <Preferences.h>
 
-u_int32_t getFrequencyByRigctld();
-bool setFrequencyByRigctld(uint32_t frequency);
+float extractJsonFloat(const String& json, const String& key);
+String extractJsonString(const String& json, const String& key);
+bool extractJsonBool(const String& json, const String& key);
 
-extern bool rigctldActive;
+u_int32_t getFrequencyByWfweb();
+bool setFrequencyByWfweb(uint32_t frequency);
+
+extern bool wfwebActive;
+extern String wfweb_base_url;
 extern Preferences preferences;
 
-bool connectToRigctld();
-void disconnectFromRigctld();
-float getSWRByRigctld();
-bool setModeByRigctld(String mode, u_int16_t bandwidth);
-bool getModeByRigctld(String &mode, u_int16_t &bandwidth);
-bool setTransmitByRigctld(bool transmit);
-bool getTransmitByRigctld();
-bool setPowerByRigctld(float power);
-float getPowerByRigctld();
+float getSWRByWfweb();
+bool setModeByWfweb(String mode, u_int16_t filter);
+bool getModeByWfweb(String &mode, u_int16_t &filter);
+bool setTransmitByWfweb(bool transmit);
+bool getTransmitByWfweb();
+bool setPowerByWfweb(float power);
+float getPowerByWfweb();
+bool isRadioConnected();
+bool httpPutJson(const String& fullUrl, const String& jsonPayload);
 void automation_loop();
-float transmitAndReturnSWRByRigctld();
-float findMinimumSWRByRigctld(bool measureOnly = false);
+float transmitAndReturnSWRByWfweb();
+float findMinimumSWRByWfweb(bool measureOnly = false);
 void setupAutomation();
 
 #endif

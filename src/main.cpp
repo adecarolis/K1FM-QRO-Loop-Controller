@@ -49,7 +49,7 @@ void setup() {
    previewMemoryIndex = currentMemoryIndex;
    currentFrequency = retrieveInt(KHZ_KEY, 0);
    automaticMemorySelection = retrieveBool(AUTOMATIC_MEMORY_SELECTION_KEY, false);
-   rigctldActive = retrieveBool(RIGCTLD_ACTIVE_KEY, false);
+   wfwebActive = retrieveBool(RIGCTLD_ACTIVE_KEY, false);
 
    #ifdef DEBUG
    Serial.print("Initial stepper position: ");
@@ -100,7 +100,7 @@ void setup() {
    stepper.setCurrentPosition(initialPosition);
    #ifndef EMULATOR
    stepper_endstop_steps = retrieveInt(ENDSTOP_KEY, 0);
-   setRigctldActive(false);
+   setWfwebActive(false);
    #endif
    stepper.setMaxSpeed(2000.0);
    stepper.setAcceleration(500.0);

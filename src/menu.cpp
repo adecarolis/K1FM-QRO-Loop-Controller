@@ -48,12 +48,12 @@ MENU_SCREEN(settingsScreen, settingsItems,
     menu.hide();
     printEndstop();
   }),
-  ITEM_TOGGLE("RadioContr", [](bool isOn) { 
+  ITEM_TOGGLE("RadioContr", [](bool isOn) {
     #ifdef DEBUG
-    Serial.print("Selected rigctldActive: ");
+    Serial.print("Selected wfwebActive: ");
     Serial.println(isOn);
     #endif
-    setRigctldActive(isOn);
+    setWfwebActive(isOn);
   }),
   ITEM_TOGGLE("AutoMemory", [](bool isOn) { 
     #ifdef DEBUG
@@ -80,7 +80,7 @@ MENU_SCREEN(settingsScreen, settingsItems,
 
 MENU_SCREEN(mainScreen, mainItems,
     ITEM_COMMAND("Measure SWR", []() {
-      if (!rigctldActive) {
+      if (!wfwebActive) {
         menu.hide();
         showMessage("RIG CONTROL", "NOT ACTIVE");
         menu.show();
@@ -90,7 +90,7 @@ MENU_SCREEN(mainScreen, mainItems,
       menu.hide();
       lcd.setCursor(0,0);
       lcd.print("MEASURING SWR");
-      float SWR = findMinimumSWRByRigctld(true);
+      float SWR = findMinimumSWRByWfweb(true);
       lcd.clear();
       lcd.setCursor(0,0);
       lcd.print("DONE");
@@ -103,7 +103,7 @@ MENU_SCREEN(mainScreen, mainItems,
     }),
     ITEM_COMMAND("Auto Tune", []() {
 
-      if (!rigctldActive) {
+      if (!wfwebActive) {
         menu.hide();
         showMessage("RIG CONTROL", "NOT ACTIVE");
         menu.show();
@@ -114,7 +114,7 @@ MENU_SCREEN(mainScreen, mainItems,
       menu.hide();
       lcd.setCursor(0,0);
       lcd.print("TUNING          ");
-      float SWR = findMinimumSWRByRigctld();
+      float SWR = findMinimumSWRByWfweb();
       lcd.clear();
       lcd.setCursor(0,0);
       lcd.print("DONE TUNING    ");
@@ -174,19 +174,18 @@ uint16_t adjustingSet() {
   return adjustPosition;
 }
 
-void setRigctldActive(bool isOn) {
-  rigctldActive = isOn;
-  preferences.putBool(RIGCTLD_ACTIVE_KEY, rigctldActive);
-  if (!rigctldActive) {
+void setWfwebActive(bool isOn) {
+  wfwebActive = isOn;
+  preferences.putBool(RIGCTLD_ACTIVE_KEY, wfwebActive);
+  if (!wfwebActive) {
     // there cannot be automatic memory selection unless
     // the radio is being controlled
     setAutoMemorySelection(false);
-    disconnectFromRigctld();
   }
 
-  MenuItem* setRigctldMenuItem = settingsItems[4];
-  ItemToggle* setRigctldItemToggle = static_cast<ItemToggle*>(setRigctldMenuItem);
-  setRigctldItemToggle->setIsOn(isOn);
+  MenuItem* setWfwebMenuItem = settingsItems[4];
+  ItemToggle* setWfwebItemToggle = static_cast<ItemToggle*>(setWfwebMenuItem);
+  setWfwebItemToggle->setIsOn(isOn);
   menu.refresh();
 
 }
@@ -197,7 +196,7 @@ void setAutoMemorySelection(bool isOn) {
   if (automaticMemorySelection) {
     // there cannot be automatic memory selection unless
     // the radio is being controlled
-    setRigctldActive(true);
+    setWfwebActive(true);
   }
 
   MenuItem* automaticMemoryMenuItem = settingsItems[5];
