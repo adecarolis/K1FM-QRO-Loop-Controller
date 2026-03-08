@@ -59,7 +59,7 @@ void updateCurrentMemoryIndex(u_int16_t index);
 
 void selectMemoryByIndex(u_int16_t index);
 
-void selectMemoryByFrequency(u_int32_t khz);
+bool selectMemoryByFrequency(u_int32_t khz);
 
 void debugPrintMemoryArray();
 
@@ -70,5 +70,20 @@ void updatePosition();
 void storeMemories();
 
 void memory_loop();
+
+// Find the memory with the smallest frequency distance to khz, within
+// maxDeltaKhz.  Returns the array index, or -1 if none qualifies.
+int findNearestMemoryByFrequency(uint32_t khz, uint32_t maxDeltaKhz);
+
+// If no memory exists within the proximity window, look for one memory below
+// and one above khz, both within maxSpanKhz.  Linearly interpolate the motor
+// position between them.  Returns the interpolated step count, or -1 if the
+// required bracketing memories do not exist.
+long interpolatePositionByFrequency(uint32_t khz, uint32_t maxSpanKhz);
+
+// After a successful tune, persist the discovered frequency-position pair.
+// Replaces the nearest memory within maxDeltaKhz (stale due to daily weather
+// drift on magnetic loops) or adds a new entry if none is close enough.
+void upsertNearestMemory(long steps, uint32_t khz, uint32_t maxDeltaKhz);
 
 #endif

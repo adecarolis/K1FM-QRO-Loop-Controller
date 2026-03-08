@@ -8,6 +8,15 @@ String wfweb_base_url;
 unsigned long lastUpdate = 0;
 const unsigned long UPDATE_INTERVAL = 300; // 300ms poll interval (was 1000ms with rigctld)
 
+// Frequency of the last automatic motor move (exact memory or interpolation).
+// Used to enforce a minimum frequency delta before triggering another
+// interpolated move, preventing the stepper from chasing every small VFO step.
+static uint32_t lastAutoMovedFrequency = 0;
+
+// Minimum frequency change required to trigger an interpolated auto-position.
+// Exact memory matches are not subject to this guard — they always move.
+static const uint32_t AUTO_INTERPOLATE_MIN_DELTA_KHZ = 50;
+
 // Simple JSON helper functions to avoid ArduinoJson dependency
 float extractJsonFloat(const String& json, const String& key) {
     String searchKey = "\"" + key + "\"";
@@ -192,6 +201,9 @@ void setupAutomation() {
     preferences.begin("wifi", true);
     wfweb_base_url = preferences.getString(WFWEB_URL_KEY, "http://radio.k1fm.us:8081/api/v1/radio");
     wfwebActive = preferences.getBool(RIGCTLD_ACTIVE_KEY, false);
+    // Seed from the last known frequency so the 50 kHz guard is meaningful
+    // from the very first frequency change after power-on.
+    lastAutoMovedFrequency = currentFrequency;
 
     #ifdef DEBUG
     Serial.print("Loaded wfweb_base_url: ");
@@ -220,22 +232,49 @@ void automation_loop() {
         u_int32_t frequency = getFrequencyByWfweb();
 
         if (currentFrequency != frequency && frequency != 0) {
-            // if the frequency changed, we update currentFrequency
-            Serial.println("\nautomation_loop()");
-            #ifdef DEBUG
-            Serial.println("new frequency (wfweb):" + String(frequency));
-            #endif
             currentFrequency = frequency;
             printFrequency();
+            Serial.println("\nautomation_loop()");
+            #ifdef DEBUG
+            Serial.println("new frequency (wfweb): " + String(frequency));
+            #endif
 
-            // if automaticMemorySelection is also set
-            // we call selectMemoryByFrequency
             if (automaticMemorySelection) {
-                #ifdef DEBUG
-                Serial.println("wfweb Frequency: " + String(currentFrequency));
-                Serial.println("setting memory automatically");
-                #endif
-                selectMemoryByFrequency(currentFrequency);
+                // ── Exact memory match: always move, no hysteresis guard ──────
+                bool matched = selectMemoryByFrequency(currentFrequency);
+
+                if (!matched) {
+                    // ── No exact memory: try interpolation from bracketing ─────
+                    // Only move if the new frequency is far enough from the last
+                    // automatic move.  This prevents the stepper from chasing
+                    // every small VFO step while the operator scans the band.
+                    uint32_t delta = (currentFrequency > lastAutoMovedFrequency)
+                                     ? currentFrequency - lastAutoMovedFrequency
+                                     : lastAutoMovedFrequency - currentFrequency;
+
+                    if (delta > AUTO_INTERPOLATE_MIN_DELTA_KHZ) {
+                        long interpolated = interpolatePositionByFrequency(currentFrequency, 1000);
+                        if (interpolated >= 0) {
+                            #ifdef DEBUG
+                            Serial.println("[auto] interpolated pos=" + String(interpolated)
+                                         + " for " + String(currentFrequency) + " kHz"
+                                         + " (delta=" + String(delta) + " kHz)");
+                            #endif
+                            stepper_keep_enabled();
+                            stepper_programmed_steps = interpolated;
+                            stepper.moveTo(stepper_programmed_steps);
+                            lastAutoMovedFrequency = currentFrequency;
+                        }
+                    } else {
+                        #ifdef DEBUG
+                        Serial.println("[auto] skipping interpolation — delta " + String(delta)
+                                     + " kHz < " + String(AUTO_INTERPOLATE_MIN_DELTA_KHZ) + " kHz");
+                        #endif
+                    }
+                } else {
+                    // Exact match moved the motor — update the hysteresis reference
+                    lastAutoMovedFrequency = currentFrequency;
+                }
             }
         }
     }
@@ -526,20 +565,191 @@ float transmitAndReturnSWRByWfweb() {
     return SWR;
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Tuning algorithm constants
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Step sizes for the three search phases.
+// Coarse: gets us into the right neighbourhood quickly even when starting far
+//         from the minimum (e.g. daily weather drift on magnetic loops).
+// Medium: narrows in once the basin has been found.
+// Fine:   single-step precision for the final lock-in.
+static const int      TUNE_COARSE_STEP      = 50;
+static const int      TUNE_MEDIUM_STEP      = 10;
+static const int      TUNE_FINE_STEP        =  1;
+
+// Maximum RF probes per phase (each probe ≈ 500 ms of transmit + HTTP time).
+// 20 probes × 3 phases = 60 probes worst-case ≈ 30 s.
+static const int      TUNE_MAX_PROBES       = 20;
+
+// SWR below this value is considered "good enough" — stop early.
+static const float    TUNE_TARGET_SWR       = 1.2f;
+
+// When pre-positioning before a tune, jump to the nearest saved memory only
+// if its frequency is within this window.  50 kHz keeps us within the same
+// band segment; going wider risks jumping to a memory from a completely
+// different band whose position would be far from optimal.
+static const uint32_t TUNE_MEMORY_DELTA_KHZ = 50;
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// tuneMoveToPosition()
+//
+// Move the stepper to an absolute position, resetting AccelStepper's internal
+// ramp state first.  Without the setCurrentPosition() call, a direction
+// reversal causes AccelStepper to spend ~1020 ms "unwinding" the previous
+// acceleration ramp before it can actually move the other way.
+// ─────────────────────────────────────────────────────────────────────────────
+static void tuneMoveToPosition(long pos) {
+    stepper_keep_enabled();
+    stepper.setCurrentPosition(stepper.currentPosition()); // reset _n, _speed, _stepInterval
+    stepper.moveTo(pos);
+    stepper.runToPosition();
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// hillClimbPhase()
+//
+// One phase of the adaptive hill-climb.  Operates at a fixed step size and
+// updates minSWR / bestPos in-place so progress carries across phases.
+//
+// Strategy
+// --------
+//   1. Probe both directions (+ then -) from the current best position to
+//      determine which way SWR improves.  If neither helps, the minimum is
+//      already bracketed within ±stepSize — return immediately so the next
+//      (finer) phase can refine without wasting probes.
+//
+//   2. Once a direction is found, keep moving that way.  After the first probe
+//      that does not improve SWR, reverse direction once (we may have
+//      overshot).  After a second consecutive non-improvement, the minimum is
+//      bracketed — stop and return to bestPos.
+//
+// Returns false only on a radio communication error (SWR < 0).
+// ─────────────────────────────────────────────────────────────────────────────
+static bool hillClimbPhase(int stepSize, int maxProbes, float &minSWR, long &bestPos) {
+    long startPos  = bestPos;
+    int  direction = 0;   // determined by the two-probe bracket below
+    int  probesUsed = 0;
+
+    // ── Step 1: two-probe direction finder ────────────────────────────────────
+    // Probe A: positive direction
+    long posA = constrain(startPos + stepSize, 0L, (long)stepper_endstop_steps);
+    if (posA != startPos) {
+        tuneMoveToPosition(posA);
+        probesUsed++;
+        float swrA = transmitAndReturnSWRByWfweb();
+        if (swrA < 0) return false;  // radio unreachable
+        #ifdef DEBUG
+        Serial.println("[tune] step=" + String(stepSize)
+                     + " probe+ pos=" + String(posA) + " swr=" + String(swrA, 2));
+        #endif
+        if (swrA < minSWR) {
+            minSWR    = swrA;
+            bestPos   = posA;
+            direction = +1;
+        }
+    }
+
+    if (direction == 0) {
+        // Positive didn't help — return to start, then try negative
+        tuneMoveToPosition(startPos);
+        long posB = constrain(startPos - stepSize, 0L, (long)stepper_endstop_steps);
+        if (posB != startPos) {
+            tuneMoveToPosition(posB);
+            probesUsed++;
+            float swrB = transmitAndReturnSWRByWfweb();
+            if (swrB < 0) return false;
+            #ifdef DEBUG
+            Serial.println("[tune] step=" + String(stepSize)
+                         + " probe- pos=" + String(posB) + " swr=" + String(swrB, 2));
+            #endif
+            if (swrB < minSWR) {
+                minSWR    = swrB;
+                bestPos   = posB;
+                direction = -1;
+            }
+        }
+    }
+
+    if (direction == 0) {
+        // Neither direction improved at this step size — the minimum is already
+        // bracketed within ±stepSize of bestPos.  Return so the caller moves to
+        // the next (finer) phase.
+        tuneMoveToPosition(bestPos);
+        return true;
+    }
+
+    // ── Step 2: follow the improving direction ────────────────────────────────
+    int probesWithoutImprovement = 0;
+
+    for (int probe = probesUsed; probe < maxProbes; probe++) {
+        long nextPos = constrain(stepper.currentPosition() + direction * stepSize,
+                                 0L, (long)stepper_endstop_steps);
+        if (nextPos == stepper.currentPosition()) break;  // hit an endstop
+
+        tuneMoveToPosition(nextPos);
+        float swr = transmitAndReturnSWRByWfweb();
+        if (swr < 0) return false;
+
+        #ifdef DEBUG
+        Serial.println("[tune] step=" + String(stepSize)
+                     + " probe " + String(probe)
+                     + " pos=" + String(nextPos)
+                     + " swr=" + String(swr, 2)
+                     + " dir=" + String(direction));
+        #endif
+
+        if (swr < minSWR) {
+            minSWR    = swr;
+            bestPos   = stepper.currentPosition();
+            probesWithoutImprovement = 0;
+        } else {
+            probesWithoutImprovement++;
+            if (probesWithoutImprovement >= 2) {
+                // We overshot and came back: minimum is bracketed between the
+                // last two positions.  Hand off to the next (finer) phase.
+                break;
+            }
+            // First probe without improvement — reverse and try the other side
+            // before concluding we have overshot.
+            direction = -direction;
+        }
+    }
+
+    // Return stepper to the best position found in this phase before the next
+    // phase begins, so each phase always starts from a known-good position.
+    if (stepper.currentPosition() != bestPos) {
+        tuneMoveToPosition(bestPos);
+    }
+
+    return true;
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// findMinimumSWRByWfweb()
+//
+// Full tuning sequence:
+//   1. Confirm radio is reachable; save current mode / filter / power.
+//   2. Pre-position motor to the nearest saved memory within TUNE_MEMORY_DELTA_KHZ
+//      as a starting hint (magnetic loop positions drift daily with weather).
+//   3. Switch radio to FM at low power for safe tuning probes.
+//   4. Run coarse → medium → fine hill-climb phases until SWR meets target
+//      or all probes are exhausted.
+//   5. Persist the result: replace the nearest stale memory or add a new one.
+//   6. Restore radio to original mode / filter / power.
+// ─────────────────────────────────────────────────────────────────────────────
 float findMinimumSWRByWfweb(bool measureOnly) {
     #ifdef DEBUG
     unsigned long tTotal = millis();
-    unsigned long tSetup = millis();
     #endif
 
-    int step = 5;
-    int bestStep = stepper.currentPosition();
-
-    // Get current mode, filter, and rfPower in a single HTTP call.
-    // Also confirms the radio is reachable (503 if not connected).
-    String savedMode = "";
+    // ── 1. Confirm radio is reachable; save current mode / power ─────────────
+    String    savedMode   = "";
     u_int16_t savedFilter = 1;
-    float savedPower = -1;
+    float     savedPower  = -1;
 
     {
         HTTPClient http;
@@ -562,116 +772,101 @@ float findMinimumSWRByWfweb(bool measureOnly) {
     }
 
     if (savedMode.isEmpty() || savedPower < 0) {
-        #ifdef DEBUG
-        Serial.println("ERROR: Radio not reachable or not connected");
-        #endif
+        Serial.println("[tune] ERROR: radio not reachable");
         return 0;
     }
 
-    #ifdef DEBUG
-    Serial.println("Saved mode: " + savedMode + " filter: " + String(savedFilter) + " power: " + String(savedPower));
-    #endif
-
-    // Switch to FM at low power for tuning
-    setModeByWfweb("FM", 1);
-    setPowerByWfweb(0.1);
-    #ifdef DEBUG
-    Serial.println("[T] setup (status+setMode+setPower): " + String(millis() - tSetup) + "ms");
-    #endif
-
-    float minSWR = transmitAndReturnSWRByWfweb();
-    #ifdef DEBUG
-    Serial.println("\nfindMinimumSWRByWfweb()");
-    Serial.print("Initial SWR: ");
-    Serial.println(minSWR);
-    Serial.print("Initial Position: ");
-    Serial.println(stepper.currentPosition());
-    #endif
-
-    float currentSWR = minSWR;
-
-    int direction = 1;
-    int attempt = 0;
-
-    while (minSWR > 1.2 && attempt < 10 && measureOnly == false) {
-        #ifdef DEBUG
-        unsigned long tStep = millis();
-        unsigned long tMove = millis();
-        #endif
-        stepper_keep_enabled();
-        // Reset AccelStepper internal state so each move starts from rest.
-        // Without this, _n is non-zero after a completed move and a direction
-        // reversal causes AccelStepper to spend ~1020ms "unwinding" the
-        // previous ramp before it can move the other way.
-        stepper.setCurrentPosition(stepper.currentPosition());
-        stepper.move(direction * step);
-        stepper.runToPosition();
-        #ifdef DEBUG
-        Serial.println("[T] stepper move: " + String(millis() - tMove) + "ms");
-        #endif
-        currentSWR = transmitAndReturnSWRByWfweb();
-
-        // if we moved in the positive direction and the SWR is worse than
-        // the minimum so far then we need to move in the negative direction
-        // otherwise we move in the positive direction
-        if (attempt == 0) {
-            if (currentSWR > minSWR) {
-                direction = -direction;
-            }
-            minSWR = currentSWR;
-            bestStep = stepper.currentPosition();
-        } else if (attempt > 0 and step == 5) {
-            if (currentSWR < minSWR) {
-                minSWR = currentSWR;
-                bestStep = stepper.currentPosition();
+    // ── 2. Pre-position: jump to the best available starting estimate ──────────
+    // Memories are treated as hints, not guarantees — daily weather drift means
+    // saved positions may be off by tens of steps.  The adaptive search corrects
+    // for any drift, but a good starting point avoids wasting coarse probes.
+    //
+    // Strategy (in priority order):
+    //   a) Nearest memory within TUNE_MEMORY_DELTA_KHZ (50 kHz) — most accurate.
+    //   b) Linear interpolation between the closest memory below and the closest
+    //      above, both within 1 MHz — good estimate when the target frequency
+    //      sits between two known positions (e.g. tuning 28.300 with memories
+    //      at 28.000 and 28.800).
+    //   c) Stay at current position — coarse search handles it from scratch.
+    //
+    // measureOnly skips this entirely: no motor movement when just reading SWR.
+    if (!measureOnly) {
+        int nearestIdx = findNearestMemoryByFrequency(currentFrequency, TUNE_MEMORY_DELTA_KHZ);
+        if (nearestIdx >= 0) {
+            // (a) close memory found — jump directly to it
+            #ifdef DEBUG
+            Serial.println("[tune] pre-position to memory idx=" + String(nearestIdx)
+                         + " freq=" + String(memoryArray[nearestIdx].khz) + " kHz"
+                         + " steps=" + String(memoryArray[nearestIdx].steps));
+            #endif
+            tuneMoveToPosition(memoryArray[nearestIdx].steps);
+        } else {
+            // (b) try interpolation from bracketing memories within 1 MHz
+            long interpolated = interpolatePositionByFrequency(currentFrequency, 1000);
+            if (interpolated >= 0) {
+                #ifdef DEBUG
+                Serial.println("[tune] pre-position via interpolation to steps=" + String(interpolated));
+                #endif
+                tuneMoveToPosition(interpolated);
             } else {
-                direction = -direction;
-                step = 1;
-            }
-        } else if (attempt > 0 and step == 1) {
-            if (currentSWR < minSWR) {
-                minSWR = currentSWR;
-                bestStep = stepper.currentPosition();
-            } else {
-                stepper_keep_enabled();
-                stepper.moveTo(bestStep);
-                stepper.setSpeed(100);
-                stepper.runToPosition();
-                r.resetPosition(bestStep);
-                break;
+                // (c) no useful reference — coarse search starts from here
+                #ifdef DEBUG
+                Serial.println("[tune] no nearby memory or interpolation — searching from current position");
+                #endif
             }
         }
-
-        #ifdef DEBUG
-        Serial.print("Attempt: ");
-        Serial.print(attempt);
-        Serial.print(" Steps: ");
-        Serial.print(stepper.currentPosition());
-        Serial.print(" SWR: ");
-        Serial.println(currentSWR);
-        Serial.println("[T] step total: " + String(millis() - tStep) + "ms");
-        #endif
-
-        attempt++;
     }
+
+    // ── 3. Switch radio to FM at low power for tuning ─────────────────────────
+    setModeByWfweb("FM", 1);
+    setPowerByWfweb(0.1);
+
+    // Initial SWR measurement at the (possibly pre-positioned) starting point
+    float minSWR    = transmitAndReturnSWRByWfweb();
+    long  bestPos   = stepper.currentPosition();
+    float initialSWR = minSWR;  // kept to decide whether the result is worth saving
+
     #ifdef DEBUG
-    Serial.print("\nSolution: ");
-    Serial.print(stepper.currentPosition());
-    Serial.print(" Attempt: ");
-    Serial.print(attempt);
-    Serial.print(" SWR: ");
-    Serial.println(minSWR);
+    Serial.println("[tune] initial pos=" + String(bestPos) + " swr=" + String(minSWR, 2));
     #endif
 
-    // Restore the radio settings
-    #ifdef DEBUG
-    unsigned long tRestore = millis();
-    #endif
+    // ── 4. Adaptive coarse → medium → fine hill-climb ────────────────────────
+    // Each phase probes both directions, follows the improving one, and stops
+    // when the minimum is bracketed.  The finer phase then refines from where
+    // the coarser phase left off.  Early exit if SWR already meets target.
+    // A radio error in any phase aborts the remaining phases gracefully.
+    bool radioOk = true;
+
+    if (radioOk && !measureOnly && minSWR > TUNE_TARGET_SWR)
+        radioOk = hillClimbPhase(TUNE_COARSE_STEP, TUNE_MAX_PROBES, minSWR, bestPos);
+
+    if (radioOk && !measureOnly && minSWR > TUNE_TARGET_SWR)
+        radioOk = hillClimbPhase(TUNE_MEDIUM_STEP, TUNE_MAX_PROBES, minSWR, bestPos);
+
+    if (radioOk && !measureOnly && minSWR > TUNE_TARGET_SWR)
+        radioOk = hillClimbPhase(TUNE_FINE_STEP,   TUNE_MAX_PROBES, minSWR, bestPos);
+
+    // ── 5. Persist result — only on success ───────────────────────────────────
+    // Only save when SWR actually reached the target.  A failed tune (SWR still
+    // above target after all phases) must not overwrite a good existing memory
+    // or create a new one with a useless position.
+    if (radioOk && !measureOnly && minSWR <= TUNE_TARGET_SWR) {
+        upsertNearestMemory(bestPos, currentFrequency, TUNE_MEMORY_DELTA_KHZ);
+    }
+
+    // ── 6. Restore radio to original mode and power ───────────────────────────
     setModeByWfweb(savedMode, savedFilter);
     setPowerByWfweb(savedPower);
+
+    // Sync encoder position to where the motor actually ended up so the
+    // rotary knob reflects reality after tuning moved the stepper.
+    r.resetPosition(bestPos);
+    stepper_programmed_steps = bestPos;
+
     #ifdef DEBUG
-    Serial.println("[T] restore: " + String(millis() - tRestore) + "ms");
-    Serial.println("[T] findMinimumSWR total: " + String(millis() - tTotal) + "ms");
+    Serial.println("[tune] done pos=" + String(bestPos)
+                 + " swr=" + String(minSWR, 2)
+                 + " total=" + String(millis() - tTotal) + "ms");
     #endif
 
     return minSWR;

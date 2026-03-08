@@ -92,9 +92,9 @@ void storeCurrentMemoryIndex(u_int16_t index) {
     preferences.putInt(CURRENT_MEMORY_INDEX_KEY, currentMemoryIndex);
 }
 
-void selectMemoryByFrequency(u_int32_t khz) {
+bool selectMemoryByFrequency(u_int32_t khz) {
     if (memoryArraySize == 0) {
-        return;
+        return false;
     }
 
     #ifdef DEBUG
@@ -106,19 +106,17 @@ void selectMemoryByFrequency(u_int32_t khz) {
         if (memoryArray[i].khz == khz) {
             if (memoryArray[i].steps > stepper_endstop_steps || memoryArray[i].steps < 0) {
                 #ifdef DEBUG
-                Serial.println("\nselectMemoryByFrequency()");
                 Serial.println("Invalid memory! (steps out of range)");
                 Serial.println("closestIndex: " + String(i));
                 Serial.println("memoryArray[closestIndex].steps:" + String(memoryArray[i].steps));
                 #endif
-                return;
+                return false;
             }
 
             currentMemoryIndex = i;
             storeCurrentMemoryIndex(currentMemoryIndex);
             previewMemoryIndex = currentMemoryIndex;
             stepper_programmed_steps = constrain(memoryArray[currentMemoryIndex].steps, 0, stepper_endstop_steps);
-            //currentFrequency = memoryArray[currentMemoryIndex].khz;
             currentFrequency = khz;
             #ifdef DEBUG
             Serial.println("New Memory Index: " + String(currentMemoryIndex));
@@ -129,12 +127,13 @@ void selectMemoryByFrequency(u_int32_t khz) {
             stepper.moveTo(stepper_programmed_steps);
             preferences.putInt(KHZ_KEY, currentFrequency);
             refreshTuningScreen();
-            return;
+            return true;
         }
     }
     #ifdef DEBUG
     Serial.println("No matching memory found");
     #endif
+    return false;
 }
 
 void selectMemoryByIndex(u_int16_t index) {
@@ -274,6 +273,146 @@ void deleteMemory() {
         currentMemoryIndex = previewMemoryIndex;
         refreshTuningScreen();
     }
+}
+
+int findNearestMemoryByFrequency(uint32_t khz, uint32_t maxDeltaKhz) {
+    if (memoryArraySize == 0) return -1;
+
+    int      bestIndex = -1;
+    uint32_t bestDelta = maxDeltaKhz + 1;  // one more than threshold so the
+                                            // first qualifying candidate wins
+
+    for (size_t i = 0; i < memoryArraySize; i++) {
+        uint32_t delta = (memoryArray[i].khz > khz)
+                         ? memoryArray[i].khz - khz
+                         : khz - memoryArray[i].khz;
+        if (delta <= maxDeltaKhz && delta < bestDelta) {
+            bestDelta = delta;
+            bestIndex = (int)i;
+        }
+    }
+
+    return bestIndex;
+}
+
+long interpolatePositionByFrequency(uint32_t khz, uint32_t maxSpanKhz) {
+    if (memoryArraySize < 2) return -1;
+
+    // Find the closest memory strictly below khz and the closest strictly above,
+    // both within maxSpanKhz.  We need both sides to interpolate.
+    int      belowIdx   = -1;
+    uint32_t belowDelta = maxSpanKhz + 1;
+    int      aboveIdx   = -1;
+    uint32_t aboveDelta = maxSpanKhz + 1;
+
+    for (size_t i = 0; i < memoryArraySize; i++) {
+        if (memoryArray[i].khz < khz) {
+            uint32_t delta = khz - memoryArray[i].khz;
+            if (delta <= maxSpanKhz && delta < belowDelta) {
+                belowDelta = delta;
+                belowIdx   = (int)i;
+            }
+        } else if (memoryArray[i].khz > khz) {
+            uint32_t delta = memoryArray[i].khz - khz;
+            if (delta <= maxSpanKhz && delta < aboveDelta) {
+                aboveDelta = delta;
+                aboveIdx   = (int)i;
+            }
+        }
+    }
+
+    if (belowIdx < 0 || aboveIdx < 0) return -1;  // need both sides
+
+    // Linear interpolation: estimate the motor position proportional to where
+    // khz sits between the two bracketing frequencies.
+    float ratio       = (float)(khz - memoryArray[belowIdx].khz)
+                      / (float)(memoryArray[aboveIdx].khz - memoryArray[belowIdx].khz);
+    long  interpolated = memoryArray[belowIdx].steps
+                       + (long)(ratio * (memoryArray[aboveIdx].steps - memoryArray[belowIdx].steps));
+
+    #ifdef DEBUG
+    Serial.println("[tune] interpolated position: below=" + String(memoryArray[belowIdx].khz)
+                 + " kHz steps=" + String(memoryArray[belowIdx].steps)
+                 + " above=" + String(memoryArray[aboveIdx].khz)
+                 + " kHz steps=" + String(memoryArray[aboveIdx].steps)
+                 + " → " + String(khz) + " kHz steps=" + String(interpolated));
+    #endif
+
+    return constrain(interpolated, 0L, (long)stepper_endstop_steps);
+}
+
+void upsertNearestMemory(long steps, uint32_t khz, uint32_t maxDeltaKhz) {
+    int nearestIdx = findNearestMemoryByFrequency(khz, maxDeltaKhz);
+
+    if (nearestIdx >= 0) {
+        // A nearby memory exists — overwrite it entirely.
+        // Magnetic loop positions drift every day with weather, so the old
+        // entry is stale regardless of how close its frequency was.  Replacing
+        // it (rather than adding a second entry) keeps the bank lean.
+        #ifdef DEBUG
+        Serial.println("[tune] replacing stale memory idx=" + String(nearestIdx)
+                     + " was " + String(memoryArray[nearestIdx].khz) + " kHz"
+                     + " steps=" + String(memoryArray[nearestIdx].steps)
+                     + " → " + String(khz) + " kHz steps=" + String(steps));
+        #endif
+        memoryArray[nearestIdx].steps = steps;
+        memoryArray[nearestIdx].khz   = khz;
+    } else {
+        // No memory within the proximity window — insert a new entry directly.
+        // We deliberately do NOT call addMemory() here because addMemory() calls
+        // selectMemoryByFrequency(), which unconditionally moves the motor and
+        // updates currentFrequency on the LCD — side effects that are correct for
+        // a user-initiated save but wrong for an automatic post-tune save.
+        #ifdef DEBUG
+        Serial.println("[tune] saving new memory " + String(khz) + " kHz steps=" + String(steps));
+        #endif
+
+        if (memoryArraySize < MEMORY_MAX_SIZE) {
+            memoryArray[memoryArraySize].steps = steps;
+            memoryArray[memoryArraySize].khz   = khz;
+            memoryArraySize++;
+        }
+    }
+
+    // Remove any other entries that share the same motor position as the one
+    // we just saved.  Two memories at the same step count are physically
+    // redundant — the antenna resonates identically at both frequencies.
+    // This also cleans up pre-existing duplicates whenever a nearby frequency
+    // is re-tuned.
+    size_t i = 0;
+    while (i < memoryArraySize) {
+        if (memoryArray[i].khz != khz && memoryArray[i].steps == steps) {
+            #ifdef DEBUG
+            Serial.println("[tune] removing duplicate position memory "
+                         + String(memoryArray[i].khz) + " kHz steps=" + String(steps));
+            #endif
+            for (size_t j = i; j < memoryArraySize - 1; j++) {
+                memoryArray[j] = memoryArray[j + 1];
+            }
+            memoryArray[memoryArraySize - 1] = {0, 0};
+            memoryArraySize--;
+            // do not increment i — the slot was filled by the next entry
+        } else {
+            i++;
+        }
+    }
+
+    // Sort by frequency and update currentMemoryIndex to the freshly saved entry
+    std::sort(memoryArray, memoryArray + memoryArraySize,
+              [](const StepData& a, const StepData& b) {
+                  if (a.khz == 0) return false;
+                  if (b.khz == 0) return true;
+                  return a.khz < b.khz;
+              });
+
+    for (size_t i = 0; i < memoryArraySize; i++) {
+        if (memoryArray[i].khz == khz) {
+            currentMemoryIndex = (u_int16_t)i;
+            break;
+        }
+    }
+
+    storeMemories();
 }
 
 void deleteAllMemories() {

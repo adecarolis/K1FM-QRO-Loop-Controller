@@ -438,10 +438,13 @@ const char* htmlTemplate = R"rawliteral(
           var buttons = document.querySelectorAll(".memory-select .btn");
           buttons.forEach(button => {
             var steps = parseInt(button.getAttribute("data-steps"));
+            var khz = button.getAttribute("data-khz");
             if (steps === currentSteps) {
               button.classList.add("selected");
+              button.textContent = khz + " kHz - " + steps + " steps";
             } else {
               button.classList.remove("selected");
+              button.textContent = khz + " kHz";
             }
           });
         }
@@ -596,6 +599,8 @@ const char* htmlTemplate = R"rawliteral(
                 };
                 statusXhttp.open("GET", "/status", true);
                 statusXhttp.send();
+                // Tuning may have added or updated a memory — reload the list
+                loadMemories();
               } else {
                 currentSWR = response.description;
                 document.getElementById("swrValue").textContent = currentSWR;
