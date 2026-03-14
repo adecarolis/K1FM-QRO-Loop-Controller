@@ -408,6 +408,7 @@ void upsertNearestMemory(long steps, uint32_t khz, uint32_t maxDeltaKhz) {
     for (size_t i = 0; i < memoryArraySize; i++) {
         if (memoryArray[i].khz == khz) {
             currentMemoryIndex = (u_int16_t)i;
+            previewMemoryIndex = currentMemoryIndex;
             break;
         }
     }
