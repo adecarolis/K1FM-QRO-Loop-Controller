@@ -547,88 +547,48 @@ float getPowerByWfweb() {
     return rfPower / 255.0; // Convert 0-255 to 0.0-1.0
 }
 
-float transmitAndReturnSWRByWfweb() {
-    #ifdef DEBUG
-    Serial.println("\ntransmitAndReturnSWRByWfweb()");
-    #endif
-
-    #ifdef EMULATOR
-    float SWR = 2.7;
-    static int16_t startSteps = 0;
-    int deltaSteps = stepper.currentPosition() - startSteps;
-    if (startSteps == 0) {
-        startSteps = stepper.currentPosition();
-        return SWR;
-    }
-    float swrValues[] = { 5.0, 3.5, 3.0, 2.2, 1.7, 1.3, 1.1, 1.3, 2.9, 3.0, 3.4, 3.9, 5.0 };
-    int swrValuesCount = sizeof(swrValues) / sizeof(swrValues)[0];
-    int swrIndex = (abs(deltaSteps) - 1) / 5 + random(0, swrValuesCount - 1);
-    if (swrIndex >= swrValuesCount) {
-        swrIndex = swrValuesCount - 1;
-    }
-    SWR = swrValues[swrIndex];
-    return SWR;
-    #endif
-
-    #ifdef DEBUG
-    unsigned long tTx = millis();
-    #endif
-
-    // PTT on — wfweb queues commands asynchronously (202 Accepted)
-    setTransmitByWfweb(true);
-    #ifdef DEBUG
-    Serial.println("[T] PTT on: " + String(millis() - tTx) + "ms");
-    unsigned long tDelay = millis();
-    #endif
-
-    // Wait for radio to key up and SWR to stabilize before reading
-    delay(200);
-    #ifdef DEBUG
-    Serial.println("[T] key-up delay: " + String(millis() - tDelay) + "ms");
-    unsigned long tSwr = millis();
-    #endif
-
-    float SWR = getSWRByWfweb();
-    // SWR == 1.0 exactly is wfview's uninitialized sentinel value — the radio
-    // hasn't finished keying up yet. Retry a couple of times with a short delay.
-    for (int retry = 0; retry < 3 && SWR == 1.0f; retry++) {
-        delay(75);
-        SWR = getSWRByWfweb();
-    }
-    #ifdef DEBUG
-    Serial.println("[T] getSWR: " + String(millis() - tSwr) + "ms");
-    unsigned long tPttOff = millis();
-    #endif
-
-    // PTT off — fire and forget, API is async
-    setTransmitByWfweb(false);
-    #ifdef DEBUG
-    Serial.println("[T] PTT off: " + String(millis() - tPttOff) + "ms");
-    Serial.println("[T] transmitAndReturnSWR total: " + String(millis() - tTx) + "ms");
-    #endif
-
-    return SWR;
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
-// Tuning algorithm constants
+// Sweep tuner
+//
+// Tuning the way an operator does it: one carrier, turn the capacitor
+// through the dip while watching SWR, then go back to the bottom.
+//
+//   1. Move to the memory / interpolated position (always finishing from
+//      below).  Positioning is only good to a few steps: the drive has a
+//      history-dependent offset of up to ~8 steps (measured 2026-11-23).
+//   2. Key one low-power carrier on the operating frequency.
+//   3. Sweep up through a window of ±TUNE_SWEEP_HALF_WINDOW steps at
+//      TUNE_SWEEP_SPEED while sampling SWR, then sweep back down.
+//   4. Fit a line to each flank of the dip.  The IC-7300 SWR meter reads a
+//      flat 1.00 across the bottom, so the minimum itself cannot be located;
+//      the midpoint between the flanks at equal SWR can, to a fraction of a
+//      step.  Averaging the up and down sweeps cancels both the meter lag
+//      (~150-300 ms) and the gear backlash.
+//   5. If the dip is not inside the window, shift the window towards the
+//      lower-SWR side and sweep again (up to TUNE_MAX_SWEEPS).
+//   6. Approach the centre from below, read the final SWR, unkey.
+//
+// Every carrier is bounded by TUNE_MAX_CARRIER_MS and PTT-off is retried
+// until wfweb confirms it.  A carrier that produces no RF power (radio
+// not actually transmitting) aborts the tune instead of being mistaken for
+// a perfect match (no power reads as SWR 1.0).
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Step sizes for the three search phases.
-// Coarse: gets us into the right neighbourhood quickly even when starting far
-//         from the minimum (e.g. daily weather drift on magnetic loops).
-// Medium: narrows in once the basin has been found.
-// Fine:   single-step precision for the final lock-in.
-static const int      TUNE_COARSE_STEP      = 50;
-static const int      TUNE_MEDIUM_STEP      = 10;
-static const int      TUNE_FINE_STEP        =  1;
-
-// Maximum RF probes per phase (each probe ≈ 500 ms of transmit + HTTP time).
-// 20 probes × 3 phases = 60 probes worst-case ≈ 30 s.
-static const int      TUNE_MAX_PROBES       = 20;
-
-// SWR below this value is considered "good enough" — stop early.
-static const float    TUNE_TARGET_SWR       = 1.2f;
+static const char*    TUNE_MODE               = "FM";    // unmodulated carrier (REST keying in RTTY gives no RF since wfweb 78e08482)
+static const uint16_t TUNE_FILTER             = 1;
+static const float    TUNE_POWER              = 0.05f;   // rfPower 13/255, ~4 W on an IC-7300
+static const long     TUNE_SWEEP_HALF_WINDOW  = 35;      // steps either side of the window centre
+static const float    TUNE_SWEEP_SPEED        = 30.0f;   // steps/s while sampling
+static const float    TUNE_SWEEP_ACCEL        = 400.0f;  // steps/s^2 while sampling
+static const long     TUNE_APPROACH_STEPS     = 30;      // final approach from below
+static const unsigned long TUNE_KEYUP_SETTLE_MS = 300;   // SWR valid ~200 ms after key-up
+static const unsigned long TUNE_SAMPLE_INTERVAL_MS = 40;
+static const unsigned long TUNE_MAX_CARRIER_MS  = 15000; // hard cap per tune
+static const int      TUNE_MAX_SWEEPS         = 3;
+static const float    TUNE_MIN_POWER          = 0.5f;    // power meter reading that proves RF is present
+static const float    TUNE_TARGET_SWR         = 1.2f;    // save the result only at or below this
+static const float    TUNE_CROSSING_ABOVE_MIN = 0.4f;    // flank crossing level above the lowest SWR
+static const long     TUNE_MEMORY_AVERAGE_WINDOW = 8;    // steps: blend with the memory inside this
 
 // When pre-positioning before a tune, jump to the nearest saved memory only
 // if its frequency is within this window.  50 kHz keeps us within the same
@@ -636,284 +596,443 @@ static const float    TUNE_TARGET_SWR       = 1.2f;
 // different band whose position would be far from optimal.
 static const uint32_t TUNE_MEMORY_DELTA_KHZ = 50;
 
+struct SweepSample {
+    long  pos;
+    float swr;
+};
+static const int SWEEP_MAX_SAMPLES = 200;
+static SweepSample sweepUp[SWEEP_MAX_SAMPLES];    // working buffers
+static SweepSample sweepDown[SWEEP_MAX_SAMPLES];
+static SweepSample lastUp[SWEEP_MAX_SAMPLES];     // last completed pair, for diagnostics
+static SweepSample lastDown[SWEEP_MAX_SAMPLES];
+static int sweepUpN = 0, sweepDownN = 0;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// tuneMoveToPosition()
-//
-// Move the stepper to an absolute position, resetting AccelStepper's internal
-// ramp state first.  Without the setCurrentPosition() call, a direction
-// reversal causes AccelStepper to spend ~1020 ms "unwinding" the previous
-// acceleration ramp before it can actually move the other way.
-// ─────────────────────────────────────────────────────────────────────────────
+// Human-readable account of the last tune, one line per step (also printed
+// on the serial port).  Served with the raw samples by lastTuneJson().
+static String tuneReport;
+static void report(const String& line) {
+    Serial.println("[tune] " + line);
+    if (tuneReport.length() < 2000) tuneReport += line + "\n";
+}
+
+static void appendSamples(String& json, const SweepSample* s, int n) {
+    json += "[";
+    for (int i = 0; i < n; i++) {
+        if (i) json += ",";
+        json += "[" + String(s[i].pos) + "," + String(s[i].swr, 3) + "]";
+    }
+    json += "]";
+}
+
+String lastTuneJson() {
+    String esc = tuneReport;
+    esc.replace("\\", "\\\\");
+    esc.replace("\"", "\\\"");
+    esc.replace("\n", "\\n");
+    String json = "{\"report\":\"" + esc + "\",\"up\":";
+    appendSamples(json, lastUp, sweepUpN);
+    json += ",\"down\":";
+    appendSamples(json, lastDown, sweepDownN);
+    json += "}";
+    return json;
+}
+
+// Read SWR and power in one request without the per-call debug output.
+static bool readMeters(float &swr, float &power) {
+    String payload;
+    if (httpGet(wfweb_base_url + "/meters", payload, 800) != 200) return false;
+    swr   = extractJsonFloat(payload, "swrMeter");
+    power = extractJsonFloat(payload, "powerMeter");
+    return swr > 0;
+}
+
+// Unkey and make sure wfweb agrees.  Retries for up to ~3 s.
+static bool pttOffVerified() {
+    for (int i = 0; i < 10; i++) {
+        setTransmitByWfweb(false);
+        delay(80);
+        String payload;
+        if (httpGet(wfweb_base_url + "/ptt", payload, 800) == 200 &&
+            !extractJsonBool(payload, "transmitting")) {
+            return true;
+        }
+        delay(200);
+    }
+    Serial.println("[tune] ERROR: could not confirm PTT off");
+    return false;
+}
+
+// Move with the normal motion profile and wait.
 static void tuneMoveToPosition(long pos) {
     stepper_keep_enabled();
-    stepper.setCurrentPosition(stepper.currentPosition()); // reset _n, _speed, _stepInterval
-    stepper.moveTo(pos);
-    stepper.runToPosition();
+    stepper.runToNewPosition(constrain(pos, 0L, (long)stepper_endstop_steps));
+    stepper_keep_enabled();  // restart the disable timer from the end of the move
 }
 
-
-// ─────────────────────────────────────────────────────────────────────────────
-// hillClimbPhase()
-//
-// One phase of the adaptive hill-climb.  Operates at a fixed step size and
-// updates minSWR / bestPos in-place so progress carries across phases.
-//
-// Strategy
-// --------
-//   1. Probe both directions (+ then -) from the current best position to
-//      determine which way SWR improves.  If neither helps, the minimum is
-//      already bracketed within ±stepSize — return immediately so the next
-//      (finer) phase can refine without wasting probes.
-//
-//   2. Once a direction is found, keep moving that way.  After the first probe
-//      that does not improve SWR, reverse direction once (we may have
-//      overshot).  After a second consecutive non-improvement, the minimum is
-//      bracketed — stop and return to bestPos.
-//
-// Returns false only on a radio communication error (SWR < 0).
-// ─────────────────────────────────────────────────────────────────────────────
-static bool hillClimbPhase(int stepSize, int maxProbes, float &minSWR, long &bestPos) {
-    long startPos  = bestPos;
-    int  direction = 0;   // determined by the two-probe bracket below
-    int  probesUsed = 0;
-
-    // ── Step 1: two-probe direction finder ────────────────────────────────────
-    // Probe A: positive direction
-    long posA = constrain(startPos + stepSize, 0L, (long)stepper_endstop_steps);
-    if (posA != startPos) {
-        tuneMoveToPosition(posA);
-        probesUsed++;
-        float swrA = transmitAndReturnSWRByWfweb();
-        if (swrA < 0) return false;  // radio unreachable
-        #ifdef DEBUG
-        Serial.println("[tune] step=" + String(stepSize)
-                     + " probe+ pos=" + String(posA) + " swr=" + String(swrA, 2));
-        #endif
-        if (swrA < minSWR) {
-            minSWR    = swrA;
-            bestPos   = posA;
-            direction = +1;
-        }
+// Move to pos finishing with an upward approach of at least
+// TUNE_APPROACH_STEPS, so the gear train is always loaded the same way.
+static void tuneMoveFromBelow(long pos) {
+    long cur = stepper.currentPosition();
+    if (cur > pos - TUNE_APPROACH_STEPS) {
+        tuneMoveToPosition(pos - TUNE_APPROACH_STEPS);
     }
-
-    if (direction == 0) {
-        // Positive didn't help — return to start, then try negative
-        tuneMoveToPosition(startPos);
-        long posB = constrain(startPos - stepSize, 0L, (long)stepper_endstop_steps);
-        if (posB != startPos) {
-            tuneMoveToPosition(posB);
-            probesUsed++;
-            float swrB = transmitAndReturnSWRByWfweb();
-            if (swrB < 0) return false;
-            #ifdef DEBUG
-            Serial.println("[tune] step=" + String(stepSize)
-                         + " probe- pos=" + String(posB) + " swr=" + String(swrB, 2));
-            #endif
-            if (swrB < minSWR) {
-                minSWR    = swrB;
-                bestPos   = posB;
-                direction = -1;
-            }
-        }
-    }
-
-    if (direction == 0) {
-        // Neither direction improved at this step size — the minimum is already
-        // bracketed within ±stepSize of bestPos.  Return so the caller moves to
-        // the next (finer) phase.
-        tuneMoveToPosition(bestPos);
-        return true;
-    }
-
-    // ── Step 2: follow the improving direction ────────────────────────────────
-    int probesWithoutImprovement = 0;
-
-    for (int probe = probesUsed; probe < maxProbes; probe++) {
-        long nextPos = constrain(stepper.currentPosition() + direction * stepSize,
-                                 0L, (long)stepper_endstop_steps);
-        if (nextPos == stepper.currentPosition()) break;  // hit an endstop
-
-        tuneMoveToPosition(nextPos);
-        float swr = transmitAndReturnSWRByWfweb();
-        if (swr < 0) return false;
-
-        #ifdef DEBUG
-        Serial.println("[tune] step=" + String(stepSize)
-                     + " probe " + String(probe)
-                     + " pos=" + String(nextPos)
-                     + " swr=" + String(swr, 2)
-                     + " dir=" + String(direction));
-        #endif
-
-        if (swr < minSWR) {
-            minSWR    = swr;
-            bestPos   = stepper.currentPosition();
-            probesWithoutImprovement = 0;
-        } else {
-            probesWithoutImprovement++;
-            if (probesWithoutImprovement >= 2) {
-                // We overshot and came back: minimum is bracketed between the
-                // last two positions.  Hand off to the next (finer) phase.
-                break;
-            }
-            // First probe without improvement — reverse and try the other side
-            // before concluding we have overshot.
-            direction = -direction;
-        }
-    }
-
-    // Return stepper to the best position found in this phase before the next
-    // phase begins, so each phase always starts from a known-good position.
-    if (stepper.currentPosition() != bestPos) {
-        tuneMoveToPosition(bestPos);
-    }
-
-    return true;
+    tuneMoveToPosition(pos);
 }
 
+// Sweep from the current position to `to` at sweep speed, sampling SWR.
+// Returns the number of samples, or -1 if the carrier deadline passed, -2 on
+// a meter read failure, -3 if no RF power is seen.
+static int sweepCollect(long to, SweepSample *buf, unsigned long deadline) {
+    int n = 0, noPower = 0, readFailures = 0;
+    stepper.setMaxSpeed(TUNE_SWEEP_SPEED);
+    stepper.setAcceleration(TUNE_SWEEP_ACCEL);
+    stepper_keep_enabled();
+    stepper.moveTo(constrain(to, 0L, (long)stepper_endstop_steps));
+    while (stepper.isRunning()) {
+        if (millis() > deadline) { stepper.stop(); stepper.runToPosition(); return -1; }
+        float swr, power;
+        long before = stepper.currentPosition();
+        if (!readMeters(swr, power)) {
+            if (++readFailures > 5) { stepper.stop(); stepper.runToPosition(); return -2; }
+            continue;
+        }
+        long after = stepper.currentPosition();
+        if (power < TUNE_MIN_POWER) {
+            if (++noPower > 5) { stepper.stop(); stepper.runToPosition(); return -3; }
+            continue;
+        }
+        if (n < SWEEP_MAX_SAMPLES) {
+            buf[n].pos = (before + after) / 2;
+            buf[n].swr = swr;
+            n++;
+        }
+        stepper.run();
+        delay(TUNE_SAMPLE_INTERVAL_MS);
+    }
+    stepper_keep_enabled();
+    return n;
+}
+
+// Analysis of one sweep direction.
+//
+// The meter updates only ~5 times a second, so at sweep speed each value is
+// read several times at different positions.  Only the first reading of
+// each new value is kept: it is the one closest to when the radio measured
+// it.  Each flank is then located by interpolating where it crosses a given
+// SWR level; no line fitting, so two distinct readings per flank suffice.
+struct SweepResult {
+    bool  hasL = false, hasR = false;  // flank crossings found below / above the dip
+    float xL = 0, xR = 0;
+    int   edge = 0;          // -1 dip below the window, +1 above, 0 unknown
+    float minSwr = 99;
+    float floorCentre = 0;   // centre of the lowest readings (the flat bottom)
+    long  lo = 0, hi = 0;    // positions covered
+};
+
+// Keep the first sample of each run of identical readings, sorted by position.
+static int dedupeSorted(const SweepSample *in, int n, SweepSample *out) {
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        if (i > 0 && in[i].swr == in[i - 1].swr) continue;
+        out[m++] = in[i];
+    }
+    std::sort(out, out + m, [](const SweepSample &a, const SweepSample &b) { return a.pos < b.pos; });
+    return m;
+}
+
+static SweepResult analyzeSweep(const SweepSample *raw, int n, float level) {
+    SweepResult res;
+    if (n < 4) return res;
+    static SweepSample s[SWEEP_MAX_SAMPLES];
+    int m = dedupeSorted(raw, n, s);
+    res.lo = raw[0].pos; res.hi = raw[0].pos;
+    for (int i = 0; i < n; i++) { res.lo = min(res.lo, raw[i].pos); res.hi = max(res.hi, raw[i].pos); }
+    for (int i = 0; i < m; i++) res.minSwr = min(res.minSwr, s[i].swr);
+    float floorSum = 0; int floorN = 0;
+    for (int i = 0; i < m; i++) {
+        if (s[i].swr <= res.minSwr + 0.05f) { floorSum += s[i].pos; floorN++; }
+    }
+    res.floorCentre = floorSum / floorN;
+
+    // index of the first floor sample from the left and the last from the right
+    int iLeft = -1, iRight = -1;
+    for (int i = 0; i < m; i++) if (s[i].swr <= res.minSwr + 0.05f) { if (iLeft < 0) iLeft = i; iRight = i; }
+
+    // Lower flank: walk down from the floor until SWR reaches the level.
+    for (int i = iLeft; i > 0; i--) {
+        if (s[i - 1].swr >= level && s[i].swr < level) {
+            float t = (level - s[i].swr) / (s[i - 1].swr - s[i].swr);
+            res.xL = s[i].pos + t * (s[i - 1].pos - s[i].pos);
+            res.hasL = true;
+            break;
+        }
+    }
+    // Upper flank: walk up from the floor.
+    for (int i = iRight; i < m - 1; i++) {
+        if (s[i + 1].swr >= level && s[i].swr < level) {
+            float t = (level - s[i].swr) / (s[i + 1].swr - s[i].swr);
+            res.xR = s[i].pos + t * (s[i + 1].pos - s[i].pos);
+            res.hasR = true;
+            break;
+        }
+    }
+    if (res.hasR && !res.hasL)      res.edge = -1;   // only the upper flank: dip is lower
+    else if (res.hasL && !res.hasR) res.edge = +1;
+    else if (!res.hasL && !res.hasR && m >= 2) {
+        // no crossing at all: the lower SWR end tells the direction
+        res.edge = (s[0].swr < s[m - 1].swr) ? -1 : +1;
+        if (res.minSwr < level) res.edge = 0;  // whole window inside the dip
+    }
+    return res;
+}
+
+// Combine the four flank crossings of an up and a down sweep.  The meter
+// lag (and backlash) shifts every up crossing by +d and every down crossing
+// by -d, so the average of all four is the true centre.  With three of
+// them, d follows from the complete pair.  Returns true with `centre`.
+static bool combineSweeps(SweepResult u, SweepResult d, float &centre, bool &biased) {
+    biased = false;
+    int have = u.hasL + u.hasR + d.hasL + d.hasR;
+    if (have == 3) {
+        if (!u.hasL) { u.xL = d.xL + (u.xR - d.xR); u.hasL = true; }
+        else if (!u.hasR) { u.xR = d.xR + (u.xL - d.xL); u.hasR = true; }
+        else if (!d.hasL) { d.xL = u.xL - (u.xR - d.xR); d.hasL = true; }
+        else { d.xR = u.xR - (u.xL - d.xL); d.hasR = true; }
+        have = 4;
+    }
+    if (have == 4) { centre = (u.xL + u.xR + d.xL + d.xR) / 4; return true; }
+    // one direction complete: lag not cancelled
+    if (u.hasL && u.hasR) { centre = (u.xL + u.xR) / 2; biased = true; return true; }
+    if (d.hasL && d.hasR) { centre = (d.xL + d.xR) / 2; biased = true; return true; }
+    return false;
+}
+
+// One SWR reading on a single short carrier at the current position.
+static float measureSwrOnce() {
+    float swr = -1, power = 0;
+    setTransmitByWfweb(true);
+    unsigned long deadline = millis() + 3000;
+    delay(TUNE_KEYUP_SETTLE_MS);
+    float best[3]; int n = 0;
+    while (n < 3 && millis() < deadline) {
+        if (readMeters(swr, power) && power >= TUNE_MIN_POWER) best[n++] = swr;
+        delay(60);
+    }
+    pttOffVerified();
+    if (n == 0) return -1;
+    // median of up to three
+    if (n == 3) {
+        float a = best[0], b = best[1], c = best[2];
+        return max(min(a, b), min(max(a, b), c));
+    }
+    return best[0];
+}
+
+// Kept for API compatibility: one carrier, one SWR reading.
+float transmitAndReturnSWRByWfweb() {
+    return measureSwrOnce();
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // findMinimumSWRByWfweb()
 //
-// Full tuning sequence:
-//   1. Confirm radio is reachable; save current mode / filter / power.
-//   2. Pre-position motor to the nearest saved memory within TUNE_MEMORY_DELTA_KHZ
-//      as a starting hint (magnetic loop positions drift daily with weather).
-//   3. Switch radio to FM at low power for safe tuning probes.
-//   4. Run coarse → medium → fine hill-climb phases until SWR meets target
-//      or all probes are exhausted.
-//   5. Persist the result: replace the nearest stale memory or add a new one.
-//   6. Restore radio to original mode / filter / power.
+//   measureOnly  — just read SWR at the current position (one short carrier)
+//   save         — persist the result as a memory (off for testing)
+//   preposition  — jump to the nearest memory / interpolation first
+//
+// Returns the final SWR, the best SWR seen if no centre was found, 0 if the
+// radio is unreachable, or -1 if the radio produced no RF power.
 // ─────────────────────────────────────────────────────────────────────────────
-float findMinimumSWRByWfweb(bool measureOnly) {
-    #ifdef DEBUG
+float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     unsigned long tTotal = millis();
-    #endif
+    tuneReport = "";
+    sweepUpN = sweepDownN = 0;  // diagnostics show only this tune's sweeps
+    report("start pos=" + String(stepper.currentPosition()) + " freq=" + String(currentFrequency)
+           + " kHz measureOnly=" + String(measureOnly) + " save=" + String(save)
+           + " preposition=" + String(preposition));
 
     // ── 1. Confirm radio is reachable; save current mode / power ─────────────
     String    savedMode   = "";
     u_int16_t savedFilter = 1;
     float     savedPower  = -1;
-
     {
-        HTTPClient http;
-        http.begin(wfweb_base_url + "/status");
-        http.setTimeout(2000);
-        #ifdef DEBUG
-        unsigned long tStatus = millis();
-        #endif
-        int httpCode = http.GET();
+        String payload;
+        int httpCode = httpGet(wfweb_base_url + "/status", payload, 2000);
         if (httpCode == 200) {
-            String payload = http.getString();
             savedMode   = extractJsonString(payload, "mode");
             savedFilter = (u_int16_t)extractJsonFloat(payload, "filter");
             savedPower  = extractJsonFloat(payload, "rfPower") / 255.0f;
         }
-        http.end();
-        #ifdef DEBUG
-        Serial.println("[T] GET /status: " + String(millis() - tStatus) + "ms");
-        #endif
     }
-
     if (savedMode.isEmpty() || savedPower < 0) {
         Serial.println("[tune] ERROR: radio not reachable");
         return 0;
     }
 
-    // ── 2. Pre-position: jump to the best available starting estimate ──────────
-    // Memories are treated as hints, not guarantees — daily weather drift means
-    // saved positions may be off by tens of steps.  The adaptive search corrects
-    // for any drift, but a good starting point avoids wasting coarse probes.
-    //
-    // Strategy (in priority order):
-    //   a) Nearest memory within TUNE_MEMORY_DELTA_KHZ (50 kHz) — most accurate.
-    //   b) Linear interpolation between the closest memory below and the closest
-    //      above, both within 1 MHz — good estimate when the target frequency
-    //      sits between two known positions (e.g. tuning 28.300 with memories
-    //      at 28.000 and 28.800).
-    //   c) Stay at current position — coarse search handles it from scratch.
-    //
-    // measureOnly skips this entirely: no motor movement when just reading SWR.
-    if (!measureOnly) {
+    // ── 2. Pre-position ───────────────────────────────────────────────────────
+    if (!measureOnly && preposition) {
         int nearestIdx = findNearestMemoryByFrequency(currentFrequency, TUNE_MEMORY_DELTA_KHZ);
+        long start = -1;
         if (nearestIdx >= 0) {
-            // (a) close memory found — jump directly to it
-            #ifdef DEBUG
-            Serial.println("[tune] pre-position to memory idx=" + String(nearestIdx)
-                         + " freq=" + String(memoryArray[nearestIdx].khz) + " kHz"
-                         + " steps=" + String(memoryArray[nearestIdx].steps));
-            #endif
-            tuneMoveToPosition(memoryArray[nearestIdx].steps);
+            start = memoryArray[nearestIdx].steps;
+            report("pre-position to memory " + String(memoryArray[nearestIdx].khz)
+                   + " kHz steps=" + String(start));
         } else {
-            // (b) try interpolation from bracketing memories within 1 MHz
-            long interpolated = interpolatePositionByFrequency(currentFrequency, 1000);
-            if (interpolated >= 0) {
-                #ifdef DEBUG
-                Serial.println("[tune] pre-position via interpolation to steps=" + String(interpolated));
-                #endif
-                tuneMoveToPosition(interpolated);
-            } else {
-                // (c) no useful reference — coarse search starts from here
-                #ifdef DEBUG
-                Serial.println("[tune] no nearby memory or interpolation — searching from current position");
-                #endif
+            start = interpolatePositionByFrequency(currentFrequency, 1000);
+            if (start >= 0) report("pre-position via interpolation to " + String(start));
+        }
+        if (start >= 0) tuneMoveFromBelow(start);
+    }
+
+    // ── 3. Low-power carrier settings ─────────────────────────────────────────
+    setModeByWfweb(TUNE_MODE, TUNE_FILTER);
+    setPowerByWfweb(TUNE_POWER);
+    delay(150);
+
+    float result = -1;
+    long  bestPos = stepper.currentPosition();
+    bool  found = false;
+
+    if (measureOnly) {
+        result = measureSwrOnce();
+    } else {
+        // ── 4. Keyed sweeps ───────────────────────────────────────────────────
+        long  startPos = stepper.currentPosition();
+        long  centre0 = startPos;
+        float bestSeen = 99;
+        long  bestSeenPos = startPos;   // floor centre of the lowest sweep
+        bool  noRf = false;
+        setTransmitByWfweb(true);
+        unsigned long keyTime = millis();
+        unsigned long deadline = keyTime + TUNE_MAX_CARRIER_MS;
+        delay(TUNE_KEYUP_SETTLE_MS);
+        unsigned long pairTime = 0;
+
+        for (int attempt = 0; attempt < TUNE_MAX_SWEEPS && !found; attempt++) {
+            long lo = constrain(centre0 - TUNE_SWEEP_HALF_WINDOW, 0L, (long)stepper_endstop_steps);
+            long hi = constrain(centre0 + TUNE_SWEEP_HALF_WINDOW, 0L, (long)stepper_endstop_steps);
+            tuneMoveToPosition(lo);
+            unsigned long tSweep = millis();
+            int nUp = sweepCollect(hi, sweepUp, deadline);
+            int nDown = (nUp >= 0) ? sweepCollect(lo, sweepDown, deadline) : nUp;
+            stepper_set_motion(motionMaxSpeed, motionAcceleration);  // restore profile
+            pairTime = millis() - tSweep;
+            if (nUp == -3 || nDown == -3) { noRf = true; break; }
+            if (nUp < 0 || nDown < 0) {
+                report("sweep " + String(attempt) + " aborted (" + String(min(nUp, nDown)) + ")");
+                break;
             }
+            memcpy(lastUp, sweepUp, sizeof(SweepSample) * nUp);
+            memcpy(lastDown, sweepDown, sizeof(SweepSample) * nDown);
+            sweepUpN = nUp; sweepDownN = nDown;
+
+            // Crossing level: a little above the bottom of the dip (the
+            // IC-7300 reads a flat 1.00 there), but low enough that both
+            // flanks reach it inside the window.
+            float minAll = 99;
+            for (int i = 0; i < nUp; i++)   minAll = min(minAll, sweepUp[i].swr);
+            for (int i = 0; i < nDown; i++) minAll = min(minAll, sweepDown[i].swr);
+            float level = minAll + TUNE_CROSSING_ABOVE_MIN;
+            SweepResult u = analyzeSweep(sweepUp, nUp, level);
+            SweepResult d = analyzeSweep(sweepDown, nDown, level);
+            float c; bool biased;
+            bool ok = combineSweeps(u, d, c, biased);
+            String crossings = String(u.hasL ? String(u.xL, 1) : "-") + "/" + String(u.hasR ? String(u.xR, 1) : "-")
+                             + " down " + String(d.hasL ? String(d.xL, 1) : "-") + "/" + String(d.hasR ? String(d.xR, 1) : "-");
+            report("sweep " + String(attempt) + " window " + String(lo) + ".." + String(hi)
+                   + " samples " + String(nUp) + "/" + String(nDown)
+                   + " in " + String(pairTime) + " ms, level " + String(level, 2)
+                   + " crossings up " + crossings
+                   + (ok ? " -> centre " + String(c, 1) + (biased ? " (one direction)" : "") : ""));
+            if (u.minSwr < bestSeen) { bestSeen = u.minSwr; bestSeenPos = lroundf(u.floorCentre); }
+            if (d.minSwr < bestSeen) { bestSeen = d.minSwr; bestSeenPos = lroundf(d.floorCentre); }
+
+            bool lastChance = attempt == TUNE_MAX_SWEEPS - 1 ||
+                              millis() + pairTime + 1500 > deadline;
+            if (ok && (!biased || lastChance)) {
+                bestPos = lroundf(c);
+                found = true;
+                if (biased) report("single-direction result (lag not cancelled)");
+                break;
+            }
+            if (lastChance) break;
+
+            // Re-centre the window so the next pair sees both flanks: on a
+            // one-direction centre; else on the flat bottom if it lies well
+            // inside the window (at the edge it only means the dip continues
+            // beyond it); else a full window towards the lower SWR.
+            float next;
+            float floorC = (u.minSwr <= d.minSwr) ? u.floorCentre : d.floorCentre;
+            bool floorInside = min(u.minSwr, d.minSwr) < 1.5f &&
+                               floorC > lo + TUNE_SWEEP_HALF_WINDOW / 3 &&
+                               floorC < hi - TUNE_SWEEP_HALF_WINDOW / 3;
+            int edge = (u.edge == d.edge) ? u.edge : (u.edge != 0 ? u.edge : d.edge);
+            if (ok)                 next = c;
+            else if (floorInside)   next = floorC;
+            else if (edge != 0)     next = centre0 + edge * TUNE_SWEEP_HALF_WINDOW;
+            else break;
+            centre0 = constrain(lroundf(next), startPos - 3 * TUNE_SWEEP_HALF_WINDOW,
+                                startPos + 3 * TUNE_SWEEP_HALF_WINDOW);
+        }
+
+        // ── 5. Go to the centre (from below) and confirm while still keyed ────
+        if (found && millis() < deadline) {
+            bestPos = constrain(bestPos, 0L, (long)stepper_endstop_steps);
+            tuneMoveFromBelow(bestPos);
+            delay(TUNE_KEYUP_SETTLE_MS);
+            float swr, power; float r[3]; int n = 0;
+            for (int i = 0; i < 6 && n < 3 && millis() < deadline; i++) {
+                if (readMeters(swr, power) && power >= TUNE_MIN_POWER) r[n++] = swr;
+                delay(60);
+            }
+            if (n == 3)      result = max(min(r[0], r[1]), min(max(r[0], r[1]), r[2]));
+            else if (n > 0)  result = r[0];
+        }
+        pttOffVerified();
+        report("carrier time " + String(millis() - keyTime) + " ms");
+        if (noRf) {
+            report("ERROR: no RF power while keyed (radio not transmitting?)");
+            result = -1;
+            tuneMoveFromBelow(startPos);
+            bestPos = startPos;
+        } else if (result < 0) {
+            // No centre (or no confirmation): never leave the motor where the
+            // last sweep happened to end.  Go to the lowest SWR seen if it was
+            // a real dip, otherwise back to where the tune started.
+            found = false;
+            bestPos = (bestSeen < 1.5f) ? bestSeenPos : startPos;
+            report(String("dip not found, moving to ") + (bestSeen < 1.5f ? "lowest SWR seen " : "start ")
+                   + String(bestPos));
+            tuneMoveFromBelow(bestPos);
+            result = (bestSeen < 99) ? bestSeen : -1;
         }
     }
 
-    // ── 3. Switch radio to FM at low power for tuning ─────────────────────────
-    setModeByWfweb("FM", 1);
-    setPowerByWfweb(0.1);
-
-    // Initial SWR measurement at the (possibly pre-positioned) starting point
-    float minSWR    = transmitAndReturnSWRByWfweb();
-    long  bestPos   = stepper.currentPosition();
-    float initialSWR = minSWR;  // kept to decide whether the result is worth saving
-
-    #ifdef DEBUG
-    Serial.println("[tune] initial pos=" + String(bestPos) + " swr=" + String(minSWR, 2));
-    #endif
-
-    // ── 4. Adaptive coarse → medium → fine hill-climb ────────────────────────
-    // Each phase probes both directions, follows the improving one, and stops
-    // when the minimum is bracketed.  The finer phase then refines from where
-    // the coarser phase left off.  Early exit if SWR already meets target.
-    // A radio error in any phase aborts the remaining phases gracefully.
-    bool radioOk = true;
-
-    if (radioOk && !measureOnly && minSWR > TUNE_TARGET_SWR)
-        radioOk = hillClimbPhase(TUNE_COARSE_STEP, TUNE_MAX_PROBES, minSWR, bestPos);
-
-    if (radioOk && !measureOnly && minSWR > TUNE_TARGET_SWR)
-        radioOk = hillClimbPhase(TUNE_MEDIUM_STEP, TUNE_MAX_PROBES, minSWR, bestPos);
-
-    if (radioOk && !measureOnly && minSWR > TUNE_TARGET_SWR)
-        radioOk = hillClimbPhase(TUNE_FINE_STEP,   TUNE_MAX_PROBES, minSWR, bestPos);
-
-    // ── 5. Persist result — only on success ───────────────────────────────────
-    // Only save when SWR actually reached the target.  A failed tune (SWR still
-    // above target after all phases) must not overwrite a good existing memory
-    // or create a new one with a useless position.
-    if (radioOk && !measureOnly && minSWR <= TUNE_TARGET_SWR) {
-        upsertNearestMemory(bestPos, currentFrequency, TUNE_MEMORY_DELTA_KHZ);
-        positionUnsure = false;  // a good SWR dip confirms the position
-    }
-
-    // ── 6. Restore radio to original mode and power ───────────────────────────
+    // ── 6. Restore radio ──────────────────────────────────────────────────────
     setModeByWfweb(savedMode, savedFilter);
     setPowerByWfweb(savedPower);
 
-    // Sync encoder position to where the motor actually ended up so the
-    // rotary knob reflects reality after tuning moved the stepper.
-    r.resetPosition(bestPos);
-    stepper_programmed_steps = bestPos;
+    // ── 7. Persist (only a confirmed good result) ─────────────────────────────
+    if (!measureOnly && found && save && result > 0 && result <= TUNE_TARGET_SWR) {
+        long toSave = bestPos;
+        int exact = findNearestMemoryByFrequency(currentFrequency, 0);
+        if (exact >= 0 && labs(memoryArray[exact].steps - bestPos) <= TUNE_MEMORY_AVERAGE_WINDOW) {
+            // Within the drive's positioning scatter: average instead of
+            // replacing, so the memory converges rather than carrying the
+            // offset of whichever move came last.
+            toSave = lroundf((memoryArray[exact].steps + bestPos) / 2.0f);
+        }
+        upsertNearestMemory(toSave, currentFrequency, TUNE_MEMORY_DELTA_KHZ);
+        positionUnsure = false;  // a confirmed SWR dip confirms the position
+    }
 
-    #ifdef DEBUG
-    Serial.println("[tune] done pos=" + String(bestPos)
-                 + " swr=" + String(minSWR, 2)
-                 + " total=" + String(millis() - tTotal) + "ms");
-    #endif
+    // Keep encoder and programmed position in sync with the motor.
+    stepper_programmed_steps = stepper.currentPosition();
+    r.resetPosition(stepper_programmed_steps, false);
 
-    return minSWR;
+    report("done pos=" + String(stepper.currentPosition())
+           + " centre=" + String(bestPos) + " found=" + String(found)
+           + " swr=" + String(result, 2)
+           + " total=" + String(millis() - tTotal) + " ms");
+    return result;
 }

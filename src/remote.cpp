@@ -596,9 +596,17 @@ void handleApiTune() {
         apiJson(400, "{\"error\":\"Radio control not active\"}");
         return;
     }
-    float SWR = findMinimumSWRByWfweb(false);
+    // Optional query parameters for testing: save=0 keeps the memories
+    // untouched, preposition=0 tunes from the current position.
+    bool save = server.arg("save") != "0";
+    bool preposition = server.arg("preposition") != "0";
+    float SWR = findMinimumSWRByWfweb(false, save, preposition);
+    if (SWR < 0) {
+        apiJson(502, "{\"error\":\"No RF power while keyed (radio not transmitting?)\"}");
+        return;
+    }
     String json = "{\"status\":\"OK\"";
-    json += ",\"SWR\":"          + String(SWR, 1);
+    json += ",\"SWR\":"          + String(SWR, 2);
     json += ",\"currentSteps\":" + String(stepper.currentPosition());
     json += "}";
     apiJson(200, json);
@@ -749,6 +757,7 @@ void setupWebServer() {
     server.on("/api/v1/motion",                             HTTP_GET,    handleApiGetMotion);
     server.on("/api/v1/motion",                             HTTP_PUT,    handleApiSetMotion);
     server.on("/api/v1/tune",                               HTTP_POST,   handleApiTune);
+    server.on("/api/v1/tune/last",                          HTTP_GET,    []() { apiJson(200, lastTuneJson()); });
     server.on("/api/v1/swr",                                HTTP_POST,   handleApiSwr);
 
     server.on("/", sendHtml);

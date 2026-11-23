@@ -1,7 +1,7 @@
 #ifndef AUTOMATION_H
 #define AUTOMATION_H
 
-#include <HTTPClient.h>
+#include <WString.h>
 #include "memories.h"
 #include <Preferences.h>
 
@@ -30,7 +30,9 @@ int  httpRequest(const char* method, const String& fullUrl, const String* body,
 int  httpGet(const String& fullUrl, String& response, uint32_t timeoutMs = 2000);
 void automation_loop();
 float transmitAndReturnSWRByWfweb();
-float findMinimumSWRByWfweb(bool measureOnly = false);
+float findMinimumSWRByWfweb(bool measureOnly = false, bool save = true, bool preposition = true);
 void setupAutomation();
+// Report and raw sweep samples of the last tune, as JSON.
+String lastTuneJson();
 
 #endif
