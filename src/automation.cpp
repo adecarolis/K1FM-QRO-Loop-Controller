@@ -1,6 +1,9 @@
 #include "automation.h"
 #include <sys/socket.h>
 #include <netdb.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <algorithm>
 
 bool wfwebActive;
 String wfweb_base_url;
@@ -72,125 +75,187 @@ bool extractJsonBool(const String& json, const String& key) {
     return value == "true";
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Minimal HTTP/1.0 client on raw lwIP sockets.
+//
+// Replaces Arduino HTTPClient for all wfweb traffic.  Polling wfweb with
+// HTTPClient (a new WiFiClient every 300 ms) made the controller's own web
+// server reset most incoming connections: with polling on, ~50 of 60 status
+// requests failed; with polling off, 0 of 60.  This client opens one socket
+// per request, reads the whole response (wfweb always answers
+// "Connection: close"), and closes with RST so no TIME_WAIT state is kept.
+// Connect, send and receive all honour a single timeout.
+// ─────────────────────────────────────────────────────────────────────────────
+
 // Cached DNS resolution — gethostbyname is slow, only resolve when host changes
 static uint32_t cachedServerIp = 0;
 static String   cachedHost = "";
 
-bool httpPutJson(const String& fullUrl, const String& jsonPayload) {
-    // Parse URL
+static const size_t HTTP_MAX_RESPONSE = 16384;
+
+static bool parseUrl(const String& fullUrl, String& host, int& port, String& path) {
     String url = fullUrl;
-    int port = 80;
+    port = 80;
     int protocolEnd = url.indexOf("://");
     if (protocolEnd > 0) {
-        if (url.substring(0, protocolEnd) == "https") port = 443;
+        if (url.substring(0, protocolEnd) == "https") return false;  // not supported
         url = url.substring(protocolEnd + 3);
     }
     int pathStart = url.indexOf('/');
-    String host = (pathStart > 0) ? url.substring(0, pathStart) : url;
-    String path = (pathStart > 0) ? url.substring(pathStart) : "/";
+    host = (pathStart > 0) ? url.substring(0, pathStart) : url;
+    path = (pathStart > 0) ? url.substring(pathStart) : "/";
     int portSep = host.indexOf(':');
     if (portSep > 0) {
         port = host.substring(portSep + 1).toInt();
         host = host.substring(0, portSep);
     }
+    return host.length() > 0;
+}
 
-    #ifdef DEBUG
-    unsigned long t0 = millis();
-    #endif
-
-    // Resolve hostname once and cache the result
-    if (host != cachedHost || cachedServerIp == 0) {
-        struct hostent *he = gethostbyname(host.c_str());
-        if (!he || !he->h_addr_list[0]) {
-            Serial.println("DNS failed for: " + host);
-            return false;
-        }
-        memcpy(&cachedServerIp, he->h_addr_list[0], sizeof(cachedServerIp));
-        cachedHost = host;
+static bool resolveHost(const String& host, uint32_t& ip) {
+    if (host == cachedHost && cachedServerIp != 0) {
+        ip = cachedServerIp;
+        return true;
     }
-
-    // Open raw socket
-    int sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (sock < 0) return false;
-
-    struct sockaddr_in serverAddr;
-    memset(&serverAddr, 0, sizeof(serverAddr));
-    serverAddr.sin_family = AF_INET;
-    serverAddr.sin_port   = htons(port);
-    serverAddr.sin_addr.s_addr = cachedServerIp;
-
-    if (connect(sock, (struct sockaddr*)&serverAddr, sizeof(serverAddr)) < 0) {
-        close(sock);
+    struct hostent *he = gethostbyname(host.c_str());
+    if (!he || !he->h_addr_list[0]) {
+        Serial.println("DNS failed for: " + host);
         return false;
     }
+    memcpy(&cachedServerIp, he->h_addr_list[0], sizeof(cachedServerIp));
+    cachedHost = host;
+    ip = cachedServerIp;
+    return true;
+}
 
-    #ifdef DEBUG
-    Serial.println("[T] TCP connect: " + String(millis() - t0) + "ms");
-    unsigned long t1 = millis();
-    #endif
-
-    // Send headers+body in one write so they arrive in a single TCP segment
-    String request = String("PUT ") + path + " HTTP/1.0\r\n" +
-        "Host: " + host + "\r\n" +
-        "Content-Type: application/json\r\n" +
-        "Content-Length: " + String(jsonPayload.length()) + "\r\n" +
-        "Connection: close\r\n" +
-        "\r\n" +
-        jsonPayload;
-    send(sock, request.c_str(), request.length(), 0);
-
-    // Wait for response (5 s timeout via select)
-    fd_set readfds;
-    FD_ZERO(&readfds);
-    FD_SET(sock, &readfds);
-    struct timeval tv = {5, 0};
-    if (select(sock + 1, &readfds, nullptr, nullptr, &tv) <= 0) {
-        close(sock);
-        return false;
-    }
-
-    #ifdef DEBUG
-    Serial.println("[T] send+wait: " + String(millis() - t1) + "ms");
-    #endif
-
-    // Read enough bytes to extract the HTTP status code
-    char buf[64];
-    int n = recv(sock, buf, sizeof(buf) - 1, 0);
-    int httpCode = 0;
-    if (n > 0) {
-        buf[n] = '\0';
-        const char *sp = strchr(buf, ' ');
-        if (sp) httpCode = atoi(sp + 1);
-    }
-
-    // RST close: sends TCP RST, returns instantly — no TIME_WAIT
+static void closeWithReset(int sock) {
     struct linger sl = {1, 0};
     setsockopt(sock, SOL_SOCKET, SO_LINGER, &sl, sizeof(sl));
     close(sock);
+}
 
+// Wait until the socket is readable (forWrite=false) or writable, or the
+// deadline passes.  Returns true when ready.
+static bool waitSocket(int sock, bool forWrite, unsigned long deadline) {
+    long remaining = (long)(deadline - millis());
+    if (remaining <= 0) return false;
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(sock, &fds);
+    struct timeval tv = {remaining / 1000, (remaining % 1000) * 1000};
+    int r = forWrite ? select(sock + 1, nullptr, &fds, nullptr, &tv)
+                     : select(sock + 1, &fds, nullptr, nullptr, &tv);
+    return r > 0;
+}
+
+// Perform one request.  Returns the HTTP status code, or a negative value on
+// a network error (-1 URL/DNS, -2 socket, -3 connect, -4 send, -5 receive).
+// If response is not null it receives the body.
+int httpRequest(const char* method, const String& fullUrl, const String* body,
+                String* response, uint32_t timeoutMs) {
+    unsigned long deadline = millis() + timeoutMs;
+    String host, path;
+    int port;
+    uint32_t ip;
+    if (!parseUrl(fullUrl, host, port, path) || !resolveHost(host, ip)) return -1;
+
+    int sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock < 0) return -2;
+    fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = ip;
+    if (connect(sock, (struct sockaddr*)&addr, sizeof(addr)) < 0 && errno != EINPROGRESS) {
+        closeWithReset(sock);
+        return -3;
+    }
+    if (!waitSocket(sock, true, deadline)) { closeWithReset(sock); return -3; }
+    int soErr = 0;
+    socklen_t len = sizeof(soErr);
+    getsockopt(sock, SOL_SOCKET, SO_ERROR, &soErr, &len);
+    if (soErr != 0) { closeWithReset(sock); return -3; }
+
+    // Headers and body in one buffer so they leave in a single segment.
+    String req = String(method) + " " + path + " HTTP/1.0\r\n"
+               + "Host: " + host + "\r\n"
+               + "Connection: close\r\n";
+    if (body) {
+        req += "Content-Type: application/json\r\nContent-Length: " + String(body->length()) + "\r\n\r\n";
+        req += *body;
+    } else {
+        req += "\r\n";
+    }
+    size_t sent = 0;
+    while (sent < req.length()) {
+        int n = send(sock, req.c_str() + sent, req.length() - sent, 0);
+        if (n > 0) { sent += n; continue; }
+        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { closeWithReset(sock); return -4; }
+        if (!waitSocket(sock, true, deadline)) { closeWithReset(sock); return -4; }
+    }
+
+    // Read until the server closes the connection (HTTP/1.0 + Connection: close)
+    String raw;
+    raw.reserve(512);
+    char buf[512];
+    bool eof = false;
+    while (!eof && raw.length() < HTTP_MAX_RESPONSE) {
+        if (!waitSocket(sock, false, deadline)) break;
+        int n = recv(sock, buf, sizeof(buf), 0);
+        if (n > 0) {
+            raw.concat(buf, n);
+        } else if (n == 0) {
+            eof = true;
+        } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            break;
+        }
+    }
+    closeWithReset(sock);
+
+    // Status line: "HTTP/1.x NNN ..."
+    int sp = raw.indexOf(' ');
+    if (sp < 0) return -5;
+    int code = raw.substring(sp + 1, sp + 4).toInt();
+    if (code <= 0) return -5;
+    if (response) {
+        int hdrEnd = raw.indexOf("\r\n\r\n");
+        *response = (hdrEnd >= 0) ? raw.substring(hdrEnd + 4) : "";
+        if (!eof) {
+            // Timed out before the server closed: accept only if the body is
+            // complete according to Content-Length.
+            int cl = raw.indexOf("Content-Length:");
+            if (cl < 0 || hdrEnd < 0 ||
+                (int)response->length() < raw.substring(cl + 15, raw.indexOf('\r', cl)).toInt()) {
+                return -5;
+            }
+        }
+    }
+    return code;
+}
+
+int httpGet(const String& fullUrl, String& response, uint32_t timeoutMs) {
+    return httpRequest("GET", fullUrl, nullptr, &response, timeoutMs);
+}
+
+bool httpPutJson(const String& fullUrl, const String& jsonPayload) {
+    #ifdef DEBUG
+    unsigned long t0 = millis();
+    #endif
+    int httpCode = httpRequest("PUT", fullUrl, &jsonPayload, nullptr, 3000);
     #ifdef DEBUG
     Serial.println("HTTP code: " + String(httpCode));
     Serial.println("[T] PUT total: " + String(millis() - t0) + "ms");
     #endif
-
-    return (httpCode == 202);
+    return httpCode >= 200 && httpCode < 300;  // wfweb answers 202 Accepted
 }
 
 bool isRadioConnected() {
-    HTTPClient http;
-    String url = wfweb_base_url + "/info";
-    http.begin(url);
-    http.setTimeout(2000);
-    int httpCode = http.GET();
-
-    if (httpCode == 200) {
-        String payload = http.getString();
-        http.end();
-        // Check if "connected":true in response
-        return extractJsonBool(payload, "connected");
-    }
-    http.end();
-    return false;
+    String payload;
+    int httpCode = httpGet(wfweb_base_url + "/info", payload, 2000);
+    // Check if "connected":true in response
+    return httpCode == 200 && extractJsonBool(payload, "connected");
 }
 
 void setupAutomation() {
@@ -285,21 +350,17 @@ u_int32_t getFrequencyByWfweb() {
     Serial.println("\ngetFrequencyByWfweb()");
     #endif
 
-    HTTPClient http;
     String url = wfweb_base_url + "/frequency";
-    http.begin(url);
-    int httpCode = http.GET();
+    String payload;
+    int httpCode = httpGet(url, payload);
 
     if (httpCode != 200) {
         #ifdef DEBUG
         Serial.println("HTTP GET failed, code: " + String(httpCode));
         #endif
-        http.end();
         return 0;
     }
 
-    String payload = http.getString();
-    http.end();
 
     #ifdef DEBUG
     Serial.println("Response: " + payload);
@@ -331,21 +392,17 @@ float getSWRByWfweb() {
     unsigned long t0 = millis();
     #endif
 
-    HTTPClient http;
     String url = wfweb_base_url + "/meters";
-    http.begin(url);
-    int httpCode = http.GET();
+    String payload;
+    int httpCode = httpGet(url, payload);
 
     if (httpCode != 200) {
         #ifdef DEBUG
         Serial.println("HTTP GET failed, code: " + String(httpCode));
         #endif
-        http.end();
         return -1;
     }
 
-    String payload = http.getString();
-    http.end();
 
     #ifdef DEBUG
     Serial.println("Response: " + payload);
@@ -360,21 +417,17 @@ bool getModeByWfweb(String &mode, u_int16_t &filter) {
     Serial.println("\ngetModeByWfweb()");
     #endif
 
-    HTTPClient http;
     String url = wfweb_base_url + "/mode";
-    http.begin(url);
-    int httpCode = http.GET();
+    String payload;
+    int httpCode = httpGet(url, payload);
 
     if (httpCode != 200) {
         #ifdef DEBUG
         Serial.println("HTTP GET failed, code: " + String(httpCode));
         #endif
-        http.end();
         return false;
     }
 
-    String payload = http.getString();
-    http.end();
 
     #ifdef DEBUG
     Serial.println("Response: " + payload);
@@ -429,21 +482,17 @@ bool getTransmitByWfweb() {
     Serial.println("\ngetTransmitByWfweb()");
     #endif
 
-    HTTPClient http;
     String url = wfweb_base_url + "/ptt";
-    http.begin(url);
-    int httpCode = http.GET();
+    String payload;
+    int httpCode = httpGet(url, payload);
 
     if (httpCode != 200) {
         #ifdef DEBUG
         Serial.println("HTTP GET failed, code: " + String(httpCode));
         #endif
-        http.end();
         return false;
     }
 
-    String payload = http.getString();
-    http.end();
 
     #ifdef DEBUG
     Serial.println("Response: " + payload);
@@ -478,21 +527,17 @@ float getPowerByWfweb() {
     Serial.println("\ngetPowerByWfweb()");
     #endif
 
-    HTTPClient http;
     String url = wfweb_base_url + "/gains";
-    http.begin(url);
-    int httpCode = http.GET();
+    String payload;
+    int httpCode = httpGet(url, payload);
 
     if (httpCode != 200) {
         #ifdef DEBUG
         Serial.println("HTTP GET failed, code: " + String(httpCode));
         #endif
-        http.end();
         return -1;
     }
 
-    String payload = http.getString();
-    http.end();
 
     #ifdef DEBUG
     Serial.println("Response: " + payload);

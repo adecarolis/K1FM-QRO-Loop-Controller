@@ -25,6 +25,9 @@ bool setPowerByWfweb(float power);
 float getPowerByWfweb();
 bool isRadioConnected();
 bool httpPutJson(const String& fullUrl, const String& jsonPayload);
+int  httpRequest(const char* method, const String& fullUrl, const String* body,
+                 String* response, uint32_t timeoutMs);
+int  httpGet(const String& fullUrl, String& response, uint32_t timeoutMs = 2000);
 void automation_loop();
 float transmitAndReturnSWRByWfweb();
 float findMinimumSWRByWfweb(bool measureOnly = false);
