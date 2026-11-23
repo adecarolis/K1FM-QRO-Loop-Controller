@@ -568,9 +568,10 @@ float getPowerByWfweb() {
 //      (~150-300 ms) and the gear backlash.
 //   5. If the dip is not inside the window, move the window and sweep
 //      again (up to TUNE_MAX_SWEEPS):
-//        - the bottom is outside the window: the flank readings, converted
-//          to detuning, fall on a straight line that points at the centre
-//          and gives the dip width (see predictDip);
+//        - the bottom is outside the window (misleading memory): turn
+//          towards the lower SWR at twice the measuring speed and stop as
+//          soon as SWR rises again past a dip, then measure around its
+//          lowest point; reverse once if SWR only grows;
 //        - one flank seen: centre the next window just past it;
 //        - no flank, low SWR all along: the window sits inside a dip wider
 //          than itself (160 m), so widen it;
@@ -582,9 +583,9 @@ float getPowerByWfweb() {
 //      every pass takes about the same time and gets the same number of
 //      meter readings across the dip.  A centre found with a window much
 //      wider than the dip is refined with a window that fits.
-//      Simulated (loop model, 5 Hz lagging meter, backlash) for dips 1x-10x
-//      the 80 m width and memories up to 100 steps off: within ~3 steps,
-//      6-7 s of carrier once the band's window is learned.
+//      Simulated (loop model, 5 Hz lagging meter, backlash) with the
+//      band's window learned: memories up to 150 steps off on 80 m and 200
+//      on 160 m converge within ~1 step in 6-16 s of carrier.
 //   6. Approach the centre from below, read the final SWR, unkey.
 //
 // Every carrier is bounded by TUNE_MAX_CARRIER_MS and PTT-off is retried
@@ -612,7 +613,9 @@ static const float    TUNE_MIN_POWER          = 0.5f;    // power meter reading 
 static const float    TUNE_TARGET_SWR         = 1.2f;    // save the result only at or below this
 static const float    TUNE_CROSSING_ABOVE_MIN = 0.4f;    // flank crossing level above the lowest SWR
 static const float    TUNE_MAX_DIP_SWR        = 2.0f;    // a "dip" whose bottom reads higher is not the dip
-static const float    TUNE_Y_AT_LEVEL         = 0.34f;   // detuning y at SWR 1.4 (see predictDip)
+static const float    TUNE_DESCENT_SPEEDUP    = 2.0f;    // descent sweeps run at twice the measuring speed
+static const float    TUNE_DESCENT_RISE       = 0.6f;    // stop the descent this far above its lowest SWR
+static const float    TUNE_METER_LAG_S        = 0.2f;    // SWR reading lags the motor by about this
 static const long     TUNE_MEMORY_AVERAGE_WINDOW = 8;    // steps: blend with the memory inside this
 
 // When pre-positioning before a tune, jump to the nearest saved memory only
@@ -782,10 +785,18 @@ static void tuneMoveFromBelow(long pos) {
 // Sweep from the current position to `to` at sweep speed, sampling SWR.
 // Returns the number of samples, or -1 if the carrier deadline passed, -2 on
 // a meter read failure, -3 if no RF power is seen.
-static int sweepCollect(long to, long halfWindow, SweepSample *buf, unsigned long deadline, volatile int *live) {
+//
+// With `descent` set the sweep is the operator's "turn towards lower SWR":
+// it stops (decelerating) as soon as SWR has passed through a dip and risen
+// TUNE_DESCENT_RISE above its lowest reading, and sets *wrongWay if SWR only
+// grows (the dip is the other way).
+static int sweepCollect(long to, long halfWindow, SweepSample *buf, unsigned long deadline, volatile int *live,
+                        bool descent = false, bool *wrongWay = nullptr) {
     *live = 0;
     int n = 0, noPower = 0, readFailures = 0;
-    float k = (float)halfWindow / TUNE_SWEEP_HALF_WINDOW;
+    float lowest = 99;
+    long  from = stepper.currentPosition();
+    float k = (float)halfWindow / TUNE_SWEEP_HALF_WINDOW * (descent ? TUNE_DESCENT_SPEEDUP : 1.0f);
     stepper.setMaxSpeed(TUNE_SWEEP_SPEED * k);
     stepper.setAcceleration(min(TUNE_SWEEP_ACCEL * k, TUNE_MAX_SWEEP_ACCEL));
     stepper_keep_enabled();
@@ -809,6 +820,21 @@ static int sweepCollect(long to, long halfWindow, SweepSample *buf, unsigned lon
             buf[n].swr = swr;
             n++;
             *live = n;
+        }
+        if (descent) {
+            lowest = min(lowest, swr);
+            bool passedDip = lowest < TUNE_MAX_DIP_SWR && swr > lowest + TUNE_DESCENT_RISE;
+            // Wrong way: SWR clearly rising, or two windows travelled
+            // without it falling (far from the dip the meter compresses,
+            // ~5.6-5.8 at 170-250 steps on 160 m, so it barely rises).
+            bool worse = n >= 4 && lowest >= buf[0].swr - 0.1f &&
+                         (swr > buf[0].swr + 1.0f || labs(after - from) >= 2 * halfWindow);
+            if (passedDip || worse || n >= SWEEP_MAX_SAMPLES) {
+                if (worse && wrongWay) *wrongWay = true;
+                stepper.stop();
+                stepper.runToPosition();
+                break;
+            }
         }
         stepper.run();
         tuneDelay(TUNE_SAMPLE_INTERVAL_MS);
@@ -844,7 +870,22 @@ static int dedupeSorted(const SweepSample *in, int n, SweepSample *out) {
     return m;
 }
 
-static SweepResult analyzeSweep(const SweepSample *raw, int n, float level) {
+// Largest distance between consecutive raw readings (in time order, so a
+// sweep in either direction) that overlaps the span a..b.  A run of
+// identical readings is not a hole; a stalled meter request is.
+static float largestGap(const SweepSample *raw, int n, float a, float b) {
+    float lo = min(a, b), hi = max(a, b), g = 0;
+    for (int i = 1; i < n; i++) {
+        float p = min(raw[i - 1].pos, raw[i].pos), q = max(raw[i - 1].pos, raw[i].pos);
+        if (q > lo && p < hi) g = max(g, q - p);
+    }
+    return g;
+}
+
+// A crossing interpolated across a hole in the readings (a meter request
+// that stalled for a second left 60 steps unsampled on 2026-11-23) is not
+// trusted: the gap may be at most maxGap steps.
+static SweepResult analyzeSweep(const SweepSample *raw, int n, float level, float maxGap) {
     SweepResult res;
     if (n < 4) return res;
     static SweepSample s[SWEEP_MAX_SAMPLES];
@@ -865,6 +906,7 @@ static SweepResult analyzeSweep(const SweepSample *raw, int n, float level) {
     // Lower flank: walk down from the floor until SWR reaches the level.
     for (int i = iLeft; i > 0; i--) {
         if (s[i - 1].swr >= level && s[i].swr < level) {
+            if (largestGap(raw, n, s[i - 1].pos, s[i].pos) > maxGap) break;
             float t = (level - s[i].swr) / (s[i - 1].swr - s[i].swr);
             res.xL = s[i].pos + t * (s[i - 1].pos - s[i].pos);
             res.hasL = true;
@@ -874,6 +916,7 @@ static SweepResult analyzeSweep(const SweepSample *raw, int n, float level) {
     // Upper flank: walk up from the floor.
     for (int i = iRight; i < m - 1; i++) {
         if (s[i + 1].swr >= level && s[i].swr < level) {
+            if (largestGap(raw, n, s[i].pos, s[i + 1].pos) > maxGap) break;
             float t = (level - s[i].swr) / (s[i + 1].swr - s[i].swr);
             res.xR = s[i].pos + t * (s[i + 1].pos - s[i].pos);
             res.hasR = true;
@@ -911,56 +954,19 @@ static bool combineSweeps(SweepResult u, SweepResult d, float &centre, bool &bia
     return false;
 }
 
-// Where is the dip, from one flank?  Near resonance the loop is a series
-// resonant circuit, so the detuning  y = 2|G| / sqrt(1 - G^2)  (G the
-// reflection coefficient from the SWR reading) grows linearly with the
-// distance from resonance in steps.  A straight line through the readings
-// of one flank, converted to y, therefore points at the centre, and its
-// slope gives the dip width.  Readings outside 1.1..3.0 are not used (the
-// IC-7300 reads a flat 1.00 near the bottom; on 80 m readings above ~3
-// compress).  Checked on real sweeps of 2026-11-23: on 80 m flank readings
-// between 1.2 and 2.6 put the centre within 2 steps; on 160 m (1994 kHz)
-// the line holds from SWR 1.5 to 5.1 at ~48 steps per unit detuning (dip
-// ~35-50 steps wide at SWR 1.4).
-static float detuning(float swr) {
-    float g = (swr - 1) / (swr + 1);
-    return 2 * g / sqrtf(1 - g * g);
-}
-
-static bool predictOne(const SweepSample *raw, int n, float &centre, float &stepsPerY) {
-    static SweepSample s[SWEEP_MAX_SAMPLES];
-    int m = dedupeSorted(raw, n, s);
-    static float xs[SWEEP_MAX_SAMPLES], ys[SWEEP_MAX_SAMPLES];
-    int k = 0;
-    for (int i = 0; i < m; i++) {
-        if (s[i].swr > 1.1f && s[i].swr < 3.0f) { xs[k] = s[i].pos; ys[k] = detuning(s[i].swr); k++; }
-    }
-    if (k < 2 || xs[k - 1] - xs[0] < 4) return false;
+// Which way does SWR fall across a sweep?  Least-squares slope of the raw
+// readings: -1 towards lower positions, +1 towards higher, 0 if flat.
+static int fallingDirection(const SweepSample *raw, int n) {
+    if (n < 4) return 0;
     float mx = 0, my = 0;
-    for (int i = 0; i < k; i++) { mx += xs[i]; my += ys[i]; }
-    mx /= k; my /= k;
+    for (int i = 0; i < n; i++) { mx += raw[i].pos; my += raw[i].swr; }
+    mx /= n; my /= n;
     float sxx = 0, sxy = 0;
-    for (int i = 0; i < k; i++) { sxx += (xs[i] - mx) * (xs[i] - mx); sxy += (xs[i] - mx) * (ys[i] - my); }
-    if (sxx <= 0) return false;
-    float b = sxy / sxx;
-    if (fabsf(b) < 1e-4f) return false;
-    // one flank only: the readings must move the same way as the line
-    for (int i = 0; i < k - 1; i++) if ((ys[i + 1] - ys[i]) * b < -0.15f) return false;
-    centre = mx - my / b;
-    stepsPerY = 1 / fabsf(b);
-    return true;
-}
-
-// Average of the up and down predictions (cancels the meter lag).
-static bool predictDip(const SweepSample *up, int nUp, const SweepSample *down, int nDown,
-                       float &centre, float &stepsPerY) {
-    float c1, k1, c2, k2;
-    bool a = predictOne(up, nUp, c1, k1);
-    bool b = predictOne(down, nDown, c2, k2);
-    if (a && b) { centre = (c1 + c2) / 2; stepsPerY = (k1 + k2) / 2; }
-    else if (a) { centre = c1; stepsPerY = k1; }
-    else if (b) { centre = c2; stepsPerY = k2; }
-    return a || b;
+    for (int i = 0; i < n; i++) { sxx += (raw[i].pos - mx) * (raw[i].pos - mx); sxy += (raw[i].pos - mx) * (raw[i].swr - my); }
+    if (sxx <= 0) return 0;
+    float span = sxy / sxx * (sqrtf(sxx / n) * 3.4f);   // SWR change across the window
+    if (fabsf(span) < 0.05f) return 0;
+    return span > 0 ? -1 : +1;
 }
 
 // One SWR reading on a single short carrier at the current position.
@@ -1130,8 +1136,10 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
             for (int i = 0; i < nUp; i++)   { minAll = min(minAll, sweepUp[i].swr);   maxAll = max(maxAll, sweepUp[i].swr); }
             for (int i = 0; i < nDown; i++) { minAll = min(minAll, sweepDown[i].swr); maxAll = max(maxAll, sweepDown[i].swr); }
             float level = minAll + TUNE_CROSSING_ABOVE_MIN;
-            SweepResult u = analyzeSweep(sweepUp, nUp, level);
-            SweepResult d = analyzeSweep(sweepDown, nDown, level);
+            // readings normally come every ~0.17 W steps (speed scales with W)
+            float maxGap = 0.4f * W;
+            SweepResult u = analyzeSweep(sweepUp, nUp, level, maxGap);
+            SweepResult d = analyzeSweep(sweepDown, nDown, level, maxGap);
             float c; bool biased;
             bool ok = combineSweeps(u, d, c, biased) && minAll < TUNE_MAX_DIP_SWR;
             tuneLevel = level;
@@ -1192,18 +1200,52 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
             float xR = nR ? ((u.hasR ? u.xR : 0) + (d.hasR ? d.xR : 0)) / nR : 0;
             float floorC = (u.minSwr <= d.minSwr) ? u.floorCentre : d.floorCentre;
             int edge = (u.edge == d.edge) ? u.edge : (u.edge != 0 ? u.edge : d.edge);
-            float pc, pk;
-            bool predicted = predictDip(sweepUp, nUp, sweepDown, nDown, pc, pk);
             bool floorAtEdge = floorC - lo < W / 4 || hi - floorC < W / 4;
             String why;
             if (ok) {
                 next = c; W = measureW; why = "one-direction centre";
-            } else if (predicted && (minAll >= TUNE_MAX_DIP_SWR || floorAtEdge)) {
-                // the bottom is outside the window: follow the flank's slope
-                next = pc;
-                measureW = constrain(lroundf(1.5f * 2 * TUNE_Y_AT_LEVEL * pk), TUNE_MIN_HALF_WINDOW, TUNE_MAX_HALF_WINDOW);
-                W = measureW;
-                why = "flank points to " + String(pc, 0) + " (" + String(pk, 0) + " steps per unit detuning)";
+            } else if (minAll >= TUNE_MAX_DIP_SWR || floorAtEdge) {
+                // The bottom is outside the window (a misleading memory):
+                // turn towards the lower SWR until it rises again past a
+                // dip, like an operator does, then measure around the
+                // lowest point.  Unknown direction: try up, and reverse if
+                // SWR only grows.
+                // Direction: where the lowest readings are; when SWR is
+                // nearly flat (far off, meter compressed) the slope of both
+                // sweeps, if they agree; otherwise try up first.
+                int dir;
+                int du = fallingDirection(sweepUp, nUp), dd = fallingDirection(sweepDown, nDown);
+                if (maxAll - minAll >= 0.3f) dir = (hi - floorC < floorC - lo) ? +1 : -1;
+                else if (du != 0 && du == dd) dir = du;
+                else dir = +1;
+                int n = 0;
+                bool wrongWay = false;
+                for (int turn = 0; turn < 2; turn++) {
+                    long far = startPos + dir * TUNE_MAX_SEARCH;
+                    tuneDelay(TUNE_KEYUP_SETTLE_MS);
+                    tuneWindowLo = min(stepper.currentPosition(), far);
+                    tuneWindowHi = max(stepper.currentPosition(), far);
+                    liveDownN = 0;
+                    wrongWay = false;
+                    n = sweepCollect(far, measureW, sweepUp, deadline, &liveUpN, true, &wrongWay);
+                    if (n < 0 || !wrongWay || turn == 1) break;
+                    report("  descent " + String(dir > 0 ? "up" : "down") + ": SWR only rises, reversing");
+                    dir = -dir;
+                }
+                stepper_set_motion(motionMaxSpeed, motionAcceleration);
+                if (n == -3) { noRf = true; break; }
+                if (n < 0 || tuneAbortRequested) { report("  descent aborted (" + String(n) + ")"); break; }
+                float low = 99;
+                for (int i = 0; i < n; i++) low = min(low, sweepUp[i].swr);
+                long p0 = -1, p1 = -1;
+                for (int i = 0; i < n; i++) if (sweepUp[i].swr <= low + 0.05f) { if (p0 < 0) p0 = sweepUp[i].pos; p1 = sweepUp[i].pos; }
+                float speed = TUNE_SWEEP_SPEED * measureW / TUNE_SWEEP_HALF_WINDOW * TUNE_DESCENT_SPEEDUP;
+                float lowPos = (p0 + p1) / 2.0f - dir * TUNE_METER_LAG_S * speed;
+                report("  descent " + String(dir > 0 ? "up" : "down") + " to " + String(stepper.currentPosition())
+                       + ": lowest SWR " + String(low, 2) + " at " + String(lowPos, 0));
+                if (low < bestSeen) { bestSeen = low; bestSeenPos = lroundf(lowPos); }
+                if (low >= TUNE_MAX_DIP_SWR) { report("  no dip found"); break; }
+                next = lowPos; W = measureW; why = "descent";
             } else if (nL && nR) {
                 // both flanks, but from different sweeps that do not pair up
                 next = (xL + xR) / 2; W = measureW; why = "flanks from different sweeps";
