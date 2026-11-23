@@ -193,6 +193,15 @@ void selectMemoryByIndex(u_int16_t index) {
     stepper.moveTo(stepper_programmed_steps);
     preferences.putInt(KHZ_KEY, currentFrequency);
     refreshTuningScreen();
+
+    // Explicit selection (buttons, web page, API): the motor only lands
+    // close to the dip, so finish with a tune once it has arrived and the
+    // radio is on the memory's frequency.  (Automatic selection while the
+    // operator turns the VFO goes through selectMemoryByFrequency and does
+    // not transmit.)
+    if (wfwebActive && tuneOnSelect) {
+        requestTune(false, true, false, currentFrequency);
+    }
 }
 
 void addMemory(long steps, u_int32_t khz) {
@@ -349,44 +358,43 @@ long interpolatePositionByFrequency(uint32_t khz, uint32_t maxSpanKhz) {
     return constrain(interpolated, 0L, (long)stepper_endstop_steps);
 }
 
-void upsertNearestMemory(long steps, uint32_t khz, uint32_t maxDeltaKhz) {
-    int nearestIdx = findNearestMemoryByFrequency(khz, maxDeltaKhz);
-
-    if (nearestIdx >= 0) {
-        // A nearby memory exists — overwrite it entirely.
-        // Magnetic loop positions drift every day with weather, so the old
-        // entry is stale regardless of how close its frequency was.  Replacing
-        // it (rather than adding a second entry) keeps the bank lean.
+bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps) {
+    // A tune at khz is saved at khz: the memory at exactly that frequency is
+    // updated, or a new one is added.  Memories at other frequencies are
+    // never replaced (the previous version overwrote the nearest memory
+    // within 50 kHz, so a tune at 3557 turned the 3573 memory into 3557).
+    int exact = -1;
+    for (size_t i = 0; i < memoryArraySize; i++) {
+        if (memoryArray[i].khz == khz) { exact = (int)i; break; }
+    }
+    if (exact >= 0) {
+        long old = memoryArray[exact].steps;
+        if (labs(old - steps) <= averageWithinSteps) {
+            // Inside the drive's positioning scatter: average, so the memory
+            // converges instead of carrying whichever offset the last move had.
+            steps = lroundf((old + steps) / 2.0f);
+        }
         #ifdef DEBUG
-        Serial.println("[tune] replacing stale memory idx=" + String(nearestIdx)
-                     + " was " + String(memoryArray[nearestIdx].khz) + " kHz"
-                     + " steps=" + String(memoryArray[nearestIdx].steps)
-                     + " → " + String(khz) + " kHz steps=" + String(steps));
+        Serial.println("[tune] updating memory " + String(khz) + " kHz steps " + String(old)
+                       + " -> " + String(steps));
         #endif
-        memoryArray[nearestIdx].steps = steps;
-        memoryArray[nearestIdx].khz   = khz;
+        memoryArray[exact].steps = steps;
     } else {
-        // No memory within the proximity window — insert a new entry directly.
-        // We deliberately do NOT call addMemory() here because addMemory() calls
-        // selectMemoryByFrequency(), which unconditionally moves the motor and
-        // updates currentFrequency on the LCD — side effects that are correct for
-        // a user-initiated save but wrong for an automatic post-tune save.
+        if (memoryArraySize >= MEMORY_MAX_SIZE) {
+            Serial.println("[tune] memory full, " + String(khz) + " kHz not saved");
+            return false;
+        }
         #ifdef DEBUG
         Serial.println("[tune] saving new memory " + String(khz) + " kHz steps=" + String(steps));
         #endif
-
-        if (memoryArraySize < MEMORY_MAX_SIZE) {
-            memoryArray[memoryArraySize].steps = steps;
-            memoryArray[memoryArraySize].khz   = khz;
-            memoryArraySize++;
-        }
+        memoryArray[memoryArraySize].steps = steps;
+        memoryArray[memoryArraySize].khz   = khz;
+        memoryArraySize++;
     }
 
     // Remove any other entries that share the same motor position as the one
     // we just saved.  Two memories at the same step count are physically
     // redundant — the antenna resonates identically at both frequencies.
-    // This also cleans up pre-existing duplicates whenever a nearby frequency
-    // is re-tuned.
     size_t i = 0;
     while (i < memoryArraySize) {
         if (memoryArray[i].khz != khz && memoryArray[i].steps == steps) {
@@ -399,20 +407,18 @@ void upsertNearestMemory(long steps, uint32_t khz, uint32_t maxDeltaKhz) {
             }
             memoryArray[memoryArraySize - 1] = {0, 0};
             memoryArraySize--;
-            // do not increment i — the slot was filled by the next entry
         } else {
             i++;
         }
     }
 
-    // Sort by frequency and update currentMemoryIndex to the freshly saved entry
+    // Sort by frequency and point the current memory at the saved entry
     std::sort(memoryArray, memoryArray + memoryArraySize,
               [](const StepData& a, const StepData& b) {
                   if (a.khz == 0) return false;
                   if (b.khz == 0) return true;
                   return a.khz < b.khz;
               });
-
     for (size_t i = 0; i < memoryArraySize; i++) {
         if (memoryArray[i].khz == khz) {
             currentMemoryIndex = (u_int16_t)i;
@@ -420,8 +426,8 @@ void upsertNearestMemory(long steps, uint32_t khz, uint32_t maxDeltaKhz) {
             break;
         }
     }
-
     storeMemories();
+    return true;
 }
 
 void deleteAllMemories() {

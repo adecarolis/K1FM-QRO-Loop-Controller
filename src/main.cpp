@@ -6,6 +6,7 @@
 #include "menu.h"
 #include "remote.h"
 #include "debug.h"
+#include "automation.h"
 #include <Preferences.h>
 
 // Define the preferences object here
@@ -56,6 +57,7 @@ void setup() {
    automaticMemorySelection = retrieveBool(AUTOMATIC_MEMORY_SELECTION_KEY, false);
    wfwebActive = retrieveBool(RIGCTLD_ACTIVE_KEY, false);
    positionUnsure = stepper_load_moving_flag();
+   tuneOnSelect = retrieveBool(TUNE_ON_SELECT_KEY, true);
 
    #ifdef DEBUG
    Serial.print("Initial stepper position: ");
@@ -180,5 +182,6 @@ void loop() {
       memory_loop();
       remote_loop();
       automation_loop();
+      tune_loop();
    }
 }

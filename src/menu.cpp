@@ -88,42 +88,18 @@ MENU_SCREEN(mainScreen, mainItems,
       }
       menuVisible = false;
       menu.hide();
-      lcd.setCursor(0,0);
-      lcd.print("MEASURING SWR");
-      float SWR = findMinimumSWRByWfweb(true);
-      lcd.clear();
-      lcd.setCursor(0,0);
-      lcd.print("DONE");
-      lcd.setCursor(0,1);
-      lcd.print("SWR: ");
-      lcd.print(String(SWR, 1));
-      delay(2000);
-      lcd.clear();
-      refreshTuningScreen();
+      requestTune(true, false, false, 0);   // runs from the main loop
     }),
     ITEM_COMMAND("Auto Tune", []() {
-
       if (!wfwebActive) {
         menu.hide();
         showMessage("RIG CONTROL", "NOT ACTIVE");
         menu.show();
         return;
       }
-
       menuVisible = false;
       menu.hide();
-      lcd.setCursor(0,0);
-      lcd.print("TUNING          ");
-      float SWR = findMinimumSWRByWfweb();
-      lcd.clear();
-      lcd.setCursor(0,0);
-      lcd.print("DONE TUNING    ");
-      lcd.setCursor(0,1);
-      lcd.print("SWR: ");
-      lcd.print(String(SWR, 1));
-      delay(2000);
-      lcd.clear();
-      refreshTuningScreen();
+      requestTune(false, true, true, 0);    // runs from the main loop
     }),
     ITEM_COMMAND("Save Memory", []() {
       menuVisible = false;

@@ -17,6 +17,7 @@
 #define MEMORY_MAX_SIZE 50
 #define AUTOMATIC_MEMORY_SELECTION_KEY "auto_mem"
 #define RIGCTLD_ACTIVE_KEY "rigctld_on"  // Kept for backward compatibility
+#define TUNE_ON_SELECT_KEY "tune_on_sel"  // tune automatically after a memory is selected
 #define MOVING_KEY "moving"  // true while the motor is energized (unclean-shutdown detection)
 struct StepData {
     long steps;
@@ -85,9 +86,10 @@ int findNearestMemoryByFrequency(uint32_t khz, uint32_t maxDeltaKhz);
 // required bracketing memories do not exist.
 long interpolatePositionByFrequency(uint32_t khz, uint32_t maxSpanKhz);
 
-// After a successful tune, persist the discovered frequency-position pair.
-// Replaces the nearest memory within maxDeltaKhz (stale due to daily weather
-// drift on magnetic loops) or adds a new entry if none is close enough.
-void upsertNearestMemory(long steps, uint32_t khz, uint32_t maxDeltaKhz);
+// After a successful tune, persist the result at exactly khz: update the
+// memory at that frequency (averaging when within averageWithinSteps of it)
+// or add a new one.  Other frequencies are never replaced.  Returns false if
+// the memory bank is full.
+bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps);
 
 #endif

@@ -32,7 +32,21 @@ void automation_loop();
 float transmitAndReturnSWRByWfweb();
 float findMinimumSWRByWfweb(bool measureOnly = false, bool save = true, bool preposition = true);
 void setupAutomation();
-// Report and raw sweep samples of the last tune, as JSON.
+// State, outcome, report and raw sweep samples of the last tune, as JSON.
 String lastTuneJson();
+
+// Tune jobs: request a tune (or an SWR measurement); tune_loop() runs it
+// from the main loop once the motor has stopped and, if expectKhz is not 0,
+// once the radio reports that frequency.  A pending job is replaced by a
+// new request; returns false only while a tune is running.
+bool requestTune(bool measureOnly, bool save, bool preposition, uint32_t expectKhz);
+void cancelPendingTune();
+// Abort a running tune (or cancel a pending one).  False if idle.
+bool abortTune();
+bool tuneBusy();      // pending or running
+bool tuneRunning();
+void tune_loop();
+// Tune automatically after a memory is selected (persisted, default on).
+extern bool tuneOnSelect;
 
 #endif

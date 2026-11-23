@@ -5,6 +5,7 @@ u_int16_t stepper_current_steps;
 u_int16_t stepper_programmed_steps;
 u_int16_t stepper_endstop_steps;
 LoopStepper stepper;
+void (*stepper_wait_hook)() = nullptr;
 static FastAccelStepperEngine stepperEngine;
 
 // ---------------------------------------------------------------------------
@@ -87,6 +88,7 @@ void LoopStepper::run() {
 void LoopStepper::runToPosition() {
     while (distanceToGo() != 0) {
         run();
+        if (stepper_wait_hook) stepper_wait_hook();
         delay(1);  // yields to WiFi/RTOS; steps are generated in hardware
     }
 }

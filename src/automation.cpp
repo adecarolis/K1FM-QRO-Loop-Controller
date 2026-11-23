@@ -1,4 +1,6 @@
 #include "automation.h"
+#include "remote.h"
+#include "buttons.h"
 #include <sys/socket.h>
 #include <netdb.h>
 #include <fcntl.h>
@@ -507,7 +509,7 @@ bool setPowerByWfweb(float power) {
     #endif
 
     // Convert 0.0-1.0 to 0-255 range
-    int rfPower = (int)(power * 255.0);
+    int rfPower = (int)lroundf(power * 255.0f);   // round: 192/255 must come back as 192
     if (rfPower < 0) rfPower = 0;
     if (rfPower > 255) rfPower = 255;
 
@@ -615,6 +617,36 @@ static void report(const String& line) {
     if (tuneReport.length() < 2000) tuneReport += line + "\n";
 }
 
+// Tune job state (see "Tune jobs" at the end of this file).
+enum TuneJobState { JOB_IDLE, JOB_PENDING, JOB_RUNNING };
+static TuneJobState jobState = JOB_IDLE;
+
+// Live sample counts of the sweep in progress (the page draws the curve as
+// it is measured) and the numbers behind the last result, for the chart.
+static volatile int liveUpN = 0, liveDownN = 0;
+static long  tuneWindowLo = 0, tuneWindowHi = 0;
+static float tuneLevel = 0, tuneCentre = -1;
+static float tuneXL[2] = {NAN, NAN}, tuneXR[2] = {NAN, NAN};   // [up, down] flank crossings
+static unsigned long tuneCarrierMs = 0;
+static uint32_t tuneKhz = 0;
+
+// Outcome of the last tune ("ok", "measured", "not found", "aborted", ...).
+static String tuneOutcome = "none";
+static float  tuneLastResult = 0;
+static volatile bool tuneAbortRequested = false;
+
+// While a tune job runs, waits inside the tuner call this: it keeps the web
+// server answering and lets the menu button abort the tune.
+static void (*tuneServiceHook)() = nullptr;
+
+static void tuneDelay(unsigned long ms) {
+    unsigned long end = millis() + ms;
+    while ((long)(end - millis()) > 0) {
+        if (tuneServiceHook) tuneServiceHook();
+        delay(2);
+    }
+}
+
 static void appendSamples(String& json, const SweepSample* s, int n) {
     json += "[";
     for (int i = 0; i < n; i++) {
@@ -624,15 +656,35 @@ static void appendSamples(String& json, const SweepSample* s, int n) {
     json += "]";
 }
 
+static String jsonNum(float v, int decimals) {
+    return isnan(v) ? String("null") : String(v, decimals);
+}
+
 String lastTuneJson() {
+    const char* state = jobState == JOB_RUNNING ? "running" : jobState == JOB_PENDING ? "pending" : "idle";
     String esc = tuneReport;
     esc.replace("\\", "\\\\");
     esc.replace("\"", "\\\"");
     esc.replace("\n", "\\n");
-    String json = "{\"report\":\"" + esc + "\",\"up\":";
-    appendSamples(json, lastUp, sweepUpN);
+    bool live = jobState == JOB_RUNNING;
+    String json = "{\"state\":\"" + String(state) + "\""
+                + ",\"outcome\":\"" + tuneOutcome + "\""
+                + ",\"swr\":" + String(tuneLastResult, 2)
+                + ",\"khz\":" + String(tuneKhz)
+                + ",\"currentSteps\":" + String(stepper.currentPosition())
+                + ",\"windowLo\":" + String(tuneWindowLo)
+                + ",\"windowHi\":" + String(tuneWindowHi)
+                + ",\"level\":" + String(tuneLevel, 2)
+                + ",\"centre\":" + (tuneCentre >= 0 ? String(tuneCentre, 1) : String("null"))
+                + ",\"crossings\":{\"up\":[" + jsonNum(tuneXL[0], 1) + "," + jsonNum(tuneXR[0], 1)
+                + "],\"down\":[" + jsonNum(tuneXL[1], 1) + "," + jsonNum(tuneXR[1], 1) + "]}"
+                + ",\"carrierMs\":" + String(tuneCarrierMs)
+                + ",\"report\":\"" + esc + "\",\"up\":";
+    // While a tune runs, serve the sweep being measured so the page can draw
+    // the curve as it grows.
+    if (live) appendSamples(json, sweepUp, liveUpN); else appendSamples(json, lastUp, sweepUpN);
     json += ",\"down\":";
-    appendSamples(json, lastDown, sweepDownN);
+    if (live) appendSamples(json, sweepDown, liveDownN); else appendSamples(json, lastDown, sweepDownN);
     json += "}";
     return json;
 }
@@ -682,13 +734,15 @@ static void tuneMoveFromBelow(long pos) {
 // Sweep from the current position to `to` at sweep speed, sampling SWR.
 // Returns the number of samples, or -1 if the carrier deadline passed, -2 on
 // a meter read failure, -3 if no RF power is seen.
-static int sweepCollect(long to, SweepSample *buf, unsigned long deadline) {
+static int sweepCollect(long to, SweepSample *buf, unsigned long deadline, volatile int *live) {
+    *live = 0;
     int n = 0, noPower = 0, readFailures = 0;
     stepper.setMaxSpeed(TUNE_SWEEP_SPEED);
     stepper.setAcceleration(TUNE_SWEEP_ACCEL);
     stepper_keep_enabled();
     stepper.moveTo(constrain(to, 0L, (long)stepper_endstop_steps));
     while (stepper.isRunning()) {
+        if (tuneAbortRequested) { stepper.stop(); stepper.runToPosition(); return -4; }
         if (millis() > deadline) { stepper.stop(); stepper.runToPosition(); return -1; }
         float swr, power;
         long before = stepper.currentPosition();
@@ -705,9 +759,10 @@ static int sweepCollect(long to, SweepSample *buf, unsigned long deadline) {
             buf[n].pos = (before + after) / 2;
             buf[n].swr = swr;
             n++;
+            *live = n;
         }
         stepper.run();
-        delay(TUNE_SAMPLE_INTERVAL_MS);
+        tuneDelay(TUNE_SAMPLE_INTERVAL_MS);
     }
     stepper_keep_enabled();
     return n;
@@ -812,11 +867,11 @@ static float measureSwrOnce() {
     float swr = -1, power = 0;
     setTransmitByWfweb(true);
     unsigned long deadline = millis() + 3000;
-    delay(TUNE_KEYUP_SETTLE_MS);
+    tuneDelay(TUNE_KEYUP_SETTLE_MS);
     float best[3]; int n = 0;
     while (n < 3 && millis() < deadline) {
         if (readMeters(swr, power) && power >= TUNE_MIN_POWER) best[n++] = swr;
-        delay(60);
+        tuneDelay(60);
     }
     pttOffVerified();
     if (n == 0) return -1;
@@ -846,6 +901,11 @@ float transmitAndReturnSWRByWfweb() {
 float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     unsigned long tTotal = millis();
     tuneReport = "";
+    tuneOutcome = "";
+    liveUpN = liveDownN = 0;
+    tuneWindowLo = tuneWindowHi = 0;
+    tuneLevel = 0; tuneCentre = -1; tuneCarrierMs = 0;
+    tuneXL[0] = tuneXL[1] = tuneXR[0] = tuneXR[1] = NAN;
     sweepUpN = sweepDownN = 0;  // diagnostics show only this tune's sweeps
     report("start pos=" + String(stepper.currentPosition()) + " freq=" + String(currentFrequency)
            + " kHz measureOnly=" + String(measureOnly) + " save=" + String(save)
@@ -865,9 +925,34 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         }
     }
     if (savedMode.isEmpty() || savedPower < 0) {
-        Serial.println("[tune] ERROR: radio not reachable");
+        report("ERROR: radio not reachable");
+        tuneOutcome = "radio unreachable";
         return 0;
     }
+    // Never key over the operator.
+    {
+        String payload;
+        if (httpGet(wfweb_base_url + "/ptt", payload, 1000) == 200 &&
+            extractJsonBool(payload, "transmitting")) {
+            report("radio is transmitting, tune refused");
+            tuneOutcome = "radio transmitting";
+            return 0;
+        }
+    }
+    // Tune (and save) at the frequency the radio is actually on.
+    {
+        String payload;
+        if (httpGet(wfweb_base_url + "/frequency", payload, 1000) == 200) {
+            uint32_t khz = (uint32_t)(extractJsonFloat(payload, "hz") / 1000.0f + 0.5f);
+            if (khz > 0 && khz != currentFrequency) {
+                report("radio is on " + String(khz) + " kHz (controller had "
+                       + String(currentFrequency) + "), tuning there");
+                currentFrequency = khz;
+            }
+        }
+    }
+
+    tuneKhz = currentFrequency;
 
     // ── 2. Pre-position ───────────────────────────────────────────────────────
     if (!measureOnly && preposition) {
@@ -887,7 +972,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     // ── 3. Low-power carrier settings ─────────────────────────────────────────
     setModeByWfweb(TUNE_MODE, TUNE_FILTER);
     setPowerByWfweb(TUNE_POWER);
-    delay(150);
+    tuneDelay(150);
 
     float result = -1;
     long  bestPos = stepper.currentPosition();
@@ -905,19 +990,23 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         setTransmitByWfweb(true);
         unsigned long keyTime = millis();
         unsigned long deadline = keyTime + TUNE_MAX_CARRIER_MS;
-        delay(TUNE_KEYUP_SETTLE_MS);
+        tuneDelay(TUNE_KEYUP_SETTLE_MS);
         unsigned long pairTime = 0;
 
         for (int attempt = 0; attempt < TUNE_MAX_SWEEPS && !found; attempt++) {
             long lo = constrain(centre0 - TUNE_SWEEP_HALF_WINDOW, 0L, (long)stepper_endstop_steps);
             long hi = constrain(centre0 + TUNE_SWEEP_HALF_WINDOW, 0L, (long)stepper_endstop_steps);
             tuneMoveToPosition(lo);
+            if (tuneAbortRequested) break;
             unsigned long tSweep = millis();
-            int nUp = sweepCollect(hi, sweepUp, deadline);
-            int nDown = (nUp >= 0) ? sweepCollect(lo, sweepDown, deadline) : nUp;
+            tuneWindowLo = lo; tuneWindowHi = hi;
+            liveDownN = 0;
+            int nUp = sweepCollect(hi, sweepUp, deadline, &liveUpN);
+            int nDown = (nUp >= 0) ? sweepCollect(lo, sweepDown, deadline, &liveDownN) : nUp;
             stepper_set_motion(motionMaxSpeed, motionAcceleration);  // restore profile
             pairTime = millis() - tSweep;
             if (nUp == -3 || nDown == -3) { noRf = true; break; }
+            if (nUp == -4 || nDown == -4 || tuneAbortRequested) break;
             if (nUp < 0 || nDown < 0) {
                 report("sweep " + String(attempt) + " aborted (" + String(min(nUp, nDown)) + ")");
                 break;
@@ -937,6 +1026,10 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
             SweepResult d = analyzeSweep(sweepDown, nDown, level);
             float c; bool biased;
             bool ok = combineSweeps(u, d, c, biased);
+            tuneLevel = level;
+            tuneXL[0] = u.hasL ? u.xL : NAN; tuneXR[0] = u.hasR ? u.xR : NAN;
+            tuneXL[1] = d.hasL ? d.xL : NAN; tuneXR[1] = d.hasR ? d.xR : NAN;
+            tuneCentre = ok ? c : -1;
             String crossings = String(u.hasL ? String(u.xL, 1) : "-") + "/" + String(u.hasR ? String(u.xR, 1) : "-")
                              + " down " + String(d.hasL ? String(d.xL, 1) : "-") + "/" + String(d.hasR ? String(d.xR, 1) : "-");
             report("sweep " + String(attempt) + " window " + String(lo) + ".." + String(hi)
@@ -976,21 +1069,26 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         }
 
         // ── 5. Go to the centre (from below) and confirm while still keyed ────
-        if (found && millis() < deadline) {
+        if (found && millis() < deadline && !tuneAbortRequested) {
             bestPos = constrain(bestPos, 0L, (long)stepper_endstop_steps);
             tuneMoveFromBelow(bestPos);
-            delay(TUNE_KEYUP_SETTLE_MS);
+            tuneDelay(TUNE_KEYUP_SETTLE_MS);
             float swr, power; float r[3]; int n = 0;
             for (int i = 0; i < 6 && n < 3 && millis() < deadline; i++) {
                 if (readMeters(swr, power) && power >= TUNE_MIN_POWER) r[n++] = swr;
-                delay(60);
+                tuneDelay(60);
             }
             if (n == 3)      result = max(min(r[0], r[1]), min(max(r[0], r[1]), r[2]));
             else if (n > 0)  result = r[0];
         }
         pttOffVerified();
-        report("carrier time " + String(millis() - keyTime) + " ms");
-        if (noRf) {
+        tuneCarrierMs = millis() - keyTime;
+        report("carrier time " + String(tuneCarrierMs) + " ms");
+        if (tuneAbortRequested) {
+            report("aborted by the operator");
+            found = false;
+            result = -1;
+        } else if (noRf) {
             report("ERROR: no RF power while keyed (radio not transmitting?)");
             result = -1;
             tuneMoveFromBelow(startPos);
@@ -1008,23 +1106,36 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         }
     }
 
-    // ── 6. Restore radio ──────────────────────────────────────────────────────
-    setModeByWfweb(savedMode, savedFilter);
-    setPowerByWfweb(savedPower);
+    // ── 6. Restore radio (and check it took) ──────────────────────────────────
+    int wantPower = (int)lroundf(savedPower * 255.0f);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        setModeByWfweb(savedMode, savedFilter);
+        setPowerByWfweb(savedPower);
+        tuneDelay(250);
+        String payload;
+        if (httpGet(wfweb_base_url + "/status", payload, 1500) == 200 &&
+            extractJsonString(payload, "mode") == savedMode &&
+            (int)extractJsonFloat(payload, "rfPower") == wantPower) {
+            break;
+        }
+        report("radio restore not confirmed, retrying");
+    }
 
     // ── 7. Persist (only a confirmed good result) ─────────────────────────────
     if (!measureOnly && found && save && result > 0 && result <= TUNE_TARGET_SWR) {
-        long toSave = bestPos;
-        int exact = findNearestMemoryByFrequency(currentFrequency, 0);
-        if (exact >= 0 && labs(memoryArray[exact].steps - bestPos) <= TUNE_MEMORY_AVERAGE_WINDOW) {
-            // Within the drive's positioning scatter: average instead of
-            // replacing, so the memory converges rather than carrying the
-            // offset of whichever move came last.
-            toSave = lroundf((memoryArray[exact].steps + bestPos) / 2.0f);
+        if (saveTunedMemory(bestPos, currentFrequency, TUNE_MEMORY_AVERAGE_WINDOW)) {
+            report("saved " + String(currentFrequency) + " kHz");
+        } else {
+            report("memory full, result not saved");
         }
-        upsertNearestMemory(toSave, currentFrequency, TUNE_MEMORY_DELTA_KHZ);
         positionUnsure = false;  // a confirmed SWR dip confirms the position
     }
+
+    if (tuneAbortRequested)            tuneOutcome = "aborted";
+    else if (measureOnly)              tuneOutcome = result > 0 ? "measured" : "no rf";
+    else if (result == -1 && !found)   tuneOutcome = "no rf";
+    else if (found)                    tuneOutcome = "ok";
+    else                               tuneOutcome = "not found";
 
     // Keep encoder and programmed position in sync with the motor.
     stepper_programmed_steps = stepper.currentPosition();
@@ -1035,4 +1146,141 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
            + " swr=" + String(result, 2)
            + " total=" + String(millis() - tTotal) + " ms");
     return result;
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Tune jobs
+//
+// Every trigger (menu, web page, REST, memory selection) only requests a
+// tune; tune_loop() runs it from the main loop once the motor has stopped.
+// While it runs, the tuner's waits keep the web server answering (requests
+// that would move the motor or edit memories get 409) and the menu button
+// aborts the tune.  Running from the main loop instead of inside an HTTP
+// handler is what makes serving requests during the tune safe: the ESP32
+// WebServer is not re-entrant.
+// ─────────────────────────────────────────────────────────────────────────────
+
+static bool     jobMeasureOnly = false, jobSave = true, jobPreposition = true;
+static uint32_t jobExpectKhz = 0;          // wait until the radio reports this (0 = any)
+static unsigned long jobRequestedAt = 0;
+static unsigned long lcdResultUntil = 0;   // when to redraw the tuning screen
+static const unsigned long JOB_QSY_TIMEOUT_MS = 5000;
+
+bool tuneOnSelect = true;
+
+bool tuneRunning() { return jobState == JOB_RUNNING; }
+bool tuneBusy()    { return jobState != JOB_IDLE; }
+
+bool requestTune(bool measureOnly, bool save, bool preposition, uint32_t expectKhz) {
+    if (jobState == JOB_RUNNING) return false;
+    // A pending job is simply replaced (e.g. a second memory selected
+    // before the first tune started).
+    jobMeasureOnly = measureOnly;
+    jobSave = save;
+    jobPreposition = preposition;
+    jobExpectKhz = expectKhz;
+    jobRequestedAt = millis();
+    jobState = JOB_PENDING;
+    report(String("job requested: ") + (measureOnly ? "measure" : "tune")
+           + (expectKhz ? " at " + String(expectKhz) + " kHz" : ""));
+    return true;
+}
+
+bool abortTune() {
+    if (jobState == JOB_PENDING) { cancelPendingTune(); return true; }
+    if (jobState != JOB_RUNNING) return false;
+    tuneAbortRequested = true;
+    stepper.stop();
+    return true;
+}
+
+void cancelPendingTune() {
+    if (jobState == JOB_PENDING) {
+        jobState = JOB_IDLE;
+        tuneOutcome = "cancelled";
+        report("pending job cancelled");
+    }
+}
+
+static void tuneServiceHookImpl() {
+    server.handleClient();
+    if (button4.pressed()) {           // the menu button aborts a tune
+        tuneAbortRequested = true;
+        stepper.stop();
+    }
+}
+
+static void showTuneResultOnLcd() {
+    String line1, line2;
+    if (tuneOutcome == "ok")              { line1 = "TUNED"; line2 = "SWR " + String(tuneLastResult, 2); }
+    else if (tuneOutcome == "measured")   { line1 = "SWR " + String(tuneLastResult, 2); }
+    else if (tuneOutcome == "not found")  { line1 = "NO DIP FOUND"; if (tuneLastResult > 0) line2 = "BEST SWR " + String(tuneLastResult, 2); }
+    else if (tuneOutcome == "aborted")    { line1 = "TUNE ABORTED"; }
+    else if (tuneOutcome == "no rf")      { line1 = "NO RF OUTPUT"; line2 = "CHECK RADIO"; }
+    else if (tuneOutcome == "radio transmitting") { line1 = "RADIO IS TX"; line2 = "TUNE REFUSED"; }
+    else if (tuneOutcome.startsWith("cancelled")) { line1 = "TUNE CANCELLED"; }
+    else                                  { line1 = "TUNE FAILED"; line2 = tuneOutcome.substring(0, 16); }
+    lcd.clear();
+    lcd.setCursor(0, 0); lcd.print(line1);
+    lcd.setCursor(0, 1); lcd.print(line2);
+    lcdResultUntil = millis() + 3000;
+}
+
+static void finishJobWithoutRunning(const String& outcome) {
+    jobState = JOB_IDLE;
+    tuneOutcome = outcome;
+    tuneLastResult = 0;
+    report(outcome);
+    showTuneResultOnLcd();
+}
+
+void tune_loop() {
+    if (jobState == JOB_IDLE) {
+        if (lcdResultUntil && (long)(millis() - lcdResultUntil) > 0) {
+            lcdResultUntil = 0;
+            lcd.clear();
+            refreshTuningScreen();
+            printCapacity();
+            printSelectedMemory();
+        }
+        return;
+    }
+    if (jobState != JOB_PENDING) return;
+    if (stepper.isRunning()) return;            // e.g. still moving to the selected memory
+    if (!wfwebActive) { finishJobWithoutRunning("cancelled: radio control off"); return; }
+
+    if (jobExpectKhz) {
+        // Only transmit once the radio has really moved to the memory's
+        // frequency: never key on the previous band.
+        static unsigned long lastPoll = 0;
+        if (millis() - lastPoll < 250) return;
+        lastPoll = millis();
+        String payload;
+        uint32_t khz = 0;
+        if (httpGet(wfweb_base_url + "/frequency", payload, 800) == 200) {
+            khz = (uint32_t)(extractJsonFloat(payload, "hz") / 1000.0f + 0.5f);
+        }
+        if (khz != jobExpectKhz) {
+            if (millis() - jobRequestedAt > JOB_QSY_TIMEOUT_MS) {
+                finishJobWithoutRunning("cancelled: radio not on " + String(jobExpectKhz) + " kHz");
+            }
+            return;
+        }
+    }
+
+    jobState = JOB_RUNNING;
+    tuneAbortRequested = false;
+    lcd.clear();
+    lcd.setCursor(0, 0); lcd.print(jobMeasureOnly ? "MEASURING SWR" : "TUNING...");
+    lcd.setCursor(0, 1); lcd.print("MENU = ABORT");
+    tuneServiceHook = tuneServiceHookImpl;
+    stepper_wait_hook = tuneServiceHookImpl;
+
+    tuneLastResult = findMinimumSWRByWfweb(jobMeasureOnly, jobSave, jobPreposition);
+
+    tuneServiceHook = nullptr;
+    stepper_wait_hook = nullptr;
+    jobState = JOB_IDLE;
+    showTuneResultOnLcd();
 }

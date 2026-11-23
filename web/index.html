@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#0b0f14">
+<title>K1FM QRO Loop</title>
+<style>
+:root {
+  --bg: #0a0e13; --bg-2: #0e141b; --panel: #111821; --panel-2: #16202b; --line: #223041; --line-2: #2c3d52;
+  --text: #e7eef6; --muted: #8796aa; --faint: #5b6b80;
+  --accent: #46d9c8; --accent-dim: rgba(70,217,200,.16); --amber: #f7b955; --amber-dim: rgba(247,185,85,.16);
+  --good: #4cd38a; --warn: #f2cc4b; --bad: #ff6b6b;
+  --radius: 18px; --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+    --bg: #eef2f6; --bg-2: #e6ecf2; --panel: #ffffff; --panel-2: #f4f7fa; --line: #dbe3ec; --line-2: #c9d4e0;
+    --text: #13202e; --muted: #5a6b7e; --faint: #8b9aac;
+    --accent: #0f9e8f; --accent-dim: rgba(15,158,143,.12); --amber: #c77a07; --amber-dim: rgba(199,122,7,.12);
+    color-scheme: light;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #eef2f6; --bg-2: #e6ecf2; --panel: #ffffff; --panel-2: #f4f7fa; --line: #dbe3ec; --line-2: #c9d4e0;
+    --text: #13202e; --muted: #5a6b7e; --faint: #8b9aac;
+    --accent: #0f9e8f; --accent-dim: rgba(15,158,143,.12); --amber: #c77a07; --amber-dim: rgba(199,122,7,.12);
+    color-scheme: light;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; }
+body {
+  background: radial-gradient(1200px 600px at 70% -10%, rgba(70,217,200,.07), transparent 60%),
+              radial-gradient(900px 500px at -10% 110%, rgba(247,185,85,.05), transparent 60%), var(--bg);
+  color: var(--text); font: 15px/1.45 var(--sans); min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+button, input { font: inherit; color: inherit; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 18px 16px 60px; }
+
+/* ── header ─────────────────────────────────────────── */
+header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+.brand { display: flex; align-items: baseline; gap: 10px; }
+.brand b { font-weight: 700; letter-spacing: .12em; font-size: 15px; }
+.brand span { color: var(--muted); font-size: 13px; letter-spacing: .08em; }
+.pills { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+.pill { display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 12px; letter-spacing: .06em;
+  text-transform: uppercase; white-space: nowrap; }
+.pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.pill.ok i { background: var(--good); box-shadow: 0 0 8px var(--good); }
+.pill.bad i { background: var(--bad); }
+.pill.tx { color: #fff; background: #c92a2a; border-color: #e03131; animation: pulse 1s ease-in-out infinite; }
+.pill.tx i { background: #fff; }
+.pill.busy { color: var(--amber); border-color: rgba(247,185,85,.45); background: var(--amber-dim); }
+.pill.busy i { background: var(--amber); }
+.icon-btn { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; width: 38px; height: 38px;
+  display: grid; place-items: center; cursor: pointer; color: var(--muted); }
+.icon-btn:hover { color: var(--text); border-color: var(--line-2); }
+@keyframes pulse { 50% { opacity: .6; } }
+
+/* ── layout ─────────────────────────────────────────── */
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.col { display: grid; gap: 16px; align-content: start; }
+@media (max-width: 880px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.card { background: linear-gradient(180deg, var(--panel), var(--bg-2)); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 18px; position: relative; overflow: hidden; }
+.card h2 { margin: 0 0 12px; font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--muted); display: flex; align-items: center; gap: 10px; }
+.card h2 .sub { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--faint); font-size: 12px; }
+.banner { border-radius: 14px; padding: 12px 16px; margin-bottom: 16px; border: 1px solid; display: none; }
+.banner.show { display: block; }
+.banner.warn { background: var(--amber-dim); border-color: rgba(247,185,85,.4); color: var(--amber); }
+.banner.bad { background: rgba(255,107,107,.12); border-color: rgba(255,107,107,.4); color: var(--bad); }
+
+/* ── radio readout ──────────────────────────────────── */
+.readout { display: grid; grid-template-columns: 1fr auto; gap: 6px 18px; align-items: end; }
+.freq { font: 600 clamp(34px, 6.2vw, 54px)/1 var(--mono); letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.freq .hz { color: var(--muted); font-size: .62em; }
+.freq .unit { font: 500 14px var(--sans); color: var(--muted); margin-left: 8px; letter-spacing: .1em; }
+.mode { justify-self: end; font: 600 13px var(--mono); padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line-2);
+  color: var(--accent); background: var(--accent-dim); }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+.stat { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; min-width: 0; }
+.stat label { display: block; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+.stat div { font: 600 20px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat small { color: var(--muted); font: 12px var(--sans); }
+.swr { margin-top: 16px; }
+.swr-top { display: flex; align-items: baseline; gap: 10px; }
+.swr-val { font: 700 30px var(--mono); font-variant-numeric: tabular-nums; }
+.swr-src { color: var(--faint); font-size: 12px; }
+.swr-bar { position: relative; height: 10px; border-radius: 6px; margin-top: 8px;
+  background: linear-gradient(90deg, var(--good) 0%, var(--good) 22%, var(--warn) 40%, #ff922b 62%, var(--bad) 100%); opacity: .85; }
+.swr-bar .mark { position: absolute; top: -5px; width: 4px; height: 20px; border-radius: 2px; background: var(--text);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 12px rgba(255,255,255,.4); transition: left .35s ease; }
+.swr-scale { display: flex; justify-content: space-between; color: var(--faint); font: 11px var(--mono); margin-top: 4px; }
+
+/* ── dial ───────────────────────────────────────────── */
+.dial-wrap { display: grid; place-items: center; }
+svg { display: block; max-width: 100%; }
+#dial { width: 100%; max-width: 420px; height: auto; }
+.tick { transition: transform .5s cubic-bezier(.3,.7,.3,1), opacity .4s; }
+.needle { transition: transform .45s cubic-bezier(.3,.7,.3,1); }
+.dial-center-steps { font: 700 34px var(--mono); fill: var(--text); font-variant-numeric: tabular-nums; }
+.dial-center-sub { font: 13px var(--sans); fill: var(--muted); letter-spacing: .08em; }
+.dial-label { font: 11px var(--mono); fill: var(--faint); }
+.zoom-label { font: 600 11px var(--mono); }
+
+/* ── controls ───────────────────────────────────────── */
+.btn { border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 12px; padding: 10px 14px; cursor: pointer;
+  font-weight: 600; transition: background .15s, border-color .15s, transform .05s; touch-action: manipulation; }
+.btn:hover { border-color: var(--accent); }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn.primary { background: var(--accent); color: #062420; border-color: var(--accent); }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.danger { color: var(--bad); }
+.btn.danger:hover { border-color: var(--bad); }
+.btn.ghost { background: transparent; }
+.jog { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+.jog .btn { padding: 12px 0; font-family: var(--mono); font-size: 14px; }
+.jog .btn.minus { color: var(--amber); }
+.jog .btn.plus { color: var(--accent); }
+.hint { color: var(--faint); font-size: 12px; margin-top: 10px; }
+kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; color: var(--muted); }
+
+.tune-actions { display: flex; gap: 10px; align-items: center; }
+.tune-actions .btn.primary { flex: 1; padding: 14px; font-size: 16px; letter-spacing: .08em; }
+.chart-empty { color: var(--faint); font-size: 13px; padding: 18px 4px 6px; }
+.tune-state { margin-top: 12px; min-height: 22px; color: var(--muted); font-size: 13px; display: flex; gap: 10px; flex-wrap: wrap; }
+.tune-state b { color: var(--text); font-family: var(--mono); font-weight: 600; }
+#chart { width: 100%; height: auto; margin-top: 10px; }
+.axis { stroke: var(--line); stroke-width: 1; }
+.axis-label { font: 13px var(--mono); fill: var(--faint); }
+.trace-up { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
+.trace-down { fill: none; stroke: var(--amber); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
+.dot-up { fill: var(--accent); } .dot-down { fill: var(--amber); }
+.level { stroke: var(--muted); stroke-dasharray: 4 5; stroke-width: 1; }
+.centre { stroke: var(--text); stroke-width: 1.5; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.legend i { display: inline-block; width: 18px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+
+/* ── memories ───────────────────────────────────────── */
+.bands { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.band { border: 1px solid var(--line); background: var(--panel-2); border-radius: 999px; padding: 5px 11px; cursor: pointer;
+  font: 600 12px var(--mono); color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+.band i { width: 8px; height: 8px; border-radius: 50%; }
+.band small { color: var(--faint); font-weight: 400; }
+.band.active { color: var(--text); border-color: var(--line-2); background: var(--panel); box-shadow: inset 0 0 0 1px var(--line-2); }
+#map { width: 100%; height: auto; }
+.mem-list { display: grid; gap: 6px; margin-top: 12px; }
+.mem { display: grid; grid-template-columns: 10px 1fr auto auto 34px; gap: 12px; align-items: center; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; transition: border-color .15s, background .15s; }
+.mem:hover { border-color: var(--line-2); }
+.mem.current { border-color: var(--accent); background: var(--accent-dim); }
+.mem .sw { width: 10px; height: 10px; border-radius: 3px; }
+.mem .k { font: 600 16px var(--mono); }
+.mem .s { font: 13px var(--mono); color: var(--muted); }
+.mem .d { font: 12px var(--mono); color: var(--faint); min-width: 64px; text-align: right; }
+.mem .flag { color: var(--amber); font: 11px var(--sans); margin-left: 8px; }
+.mem .del { border: 0; background: transparent; color: var(--faint); cursor: pointer; border-radius: 8px; height: 30px; }
+.mem .del:hover { color: var(--bad); background: rgba(255,107,107,.1); }
+.mem-actions { display: flex; gap: 8px; margin-top: 12px; }
+.empty { color: var(--faint); font-size: 13px; padding: 14px; text-align: center; }
+
+/* ── drawer, dialogs, toasts ────────────────────────── */
+.scrim { position: fixed; inset: 0; background: rgba(4,8,12,.55); backdrop-filter: blur(3px); opacity: 0; pointer-events: none;
+  transition: opacity .2s; z-index: 20; }
+.scrim.show { opacity: 1; pointer-events: auto; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); background: var(--panel); border-left: 1px solid var(--line);
+  transform: translateX(100%); transition: transform .25s ease; z-index: 30; overflow-y: auto; padding: 20px; }
+.drawer.show { transform: none; }
+.drawer h3 { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 22px 0 10px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.row p { margin: 2px 0 0; color: var(--faint); font-size: 12px; }
+.switch { position: relative; width: 44px; height: 26px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--line-2); transition: background .2s; cursor: pointer; }
+.switch span::after { content: ""; position: absolute; width: 20px; height: 20px; left: 3px; top: 3px; border-radius: 50%; background: #fff; transition: transform .2s; }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { transform: translateX(18px); }
+.field { display: grid; gap: 6px; margin: 10px 0; }
+.field label { font-size: 12px; color: var(--muted); }
+.field input { background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-family: var(--mono); }
+.field input:focus { outline: 2px solid var(--accent-dim); border-color: var(--accent); }
+.btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+dialog { border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--panel); color: var(--text); padding: 20px; width: min(420px, 92vw); }
+dialog::backdrop { background: rgba(4,8,12,.6); backdrop-filter: blur(3px); }
+dialog h3 { margin: 0 0 8px; font-size: 16px; }
+dialog p { color: var(--muted); margin: 0 0 12px; }
+.toasts { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); display: grid; gap: 8px; z-index: 40; width: min(460px, 92vw); }
+.toast { background: var(--panel-2); border: 1px solid var(--line-2); border-left: 4px solid var(--accent); border-radius: 12px;
+  padding: 11px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.35); animation: in .2s ease; font-size: 14px; }
+.toast.bad { border-left-color: var(--bad); }
+.toast.warn { border-left-color: var(--amber); }
+@keyframes in { from { opacity: 0; transform: translateY(8px); } }
+footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: center; }
+@media (hover: none) { .hint { display: none; } }
+@media (max-width: 560px) {
+  .brand span { display: none; }
+  .pill { padding: 4px 9px; font-size: 11px; }
+  .jog { grid-template-columns: repeat(4, 1fr); }
+  .stats { gap: 8px; }
+  .stat { padding: 9px 10px; }
+  .stat div { font-size: 17px; }
+  .card { padding: 16px 14px; }
+  .mem { grid-template-columns: 10px 1fr auto 34px; }
+  .mem .d { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><b>K1FM</b><span>QRO LOOP CONTROLLER</span></div>
+    <div class="pills">
+      <span class="pill" id="pillCtrl"><i></i>Controller</span>
+      <span class="pill" id="pillRadio"><i></i>Radio</span>
+      <span class="pill" id="pillState" hidden><i></i><span></span></span>
+    </div>
+    <button class="icon-btn" id="openSettings" aria-label="Settings" title="Settings">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
+  </header>
+
+  <div class="banner bad" id="emuBanner">EMULATOR build: WiFi credentials are fixed, nothing is persisted. Do not use with the real antenna.</div>
+  <div class="banner warn" id="unsureBanner">The last session ended while the motor was powered, so the position may be off. A successful tune confirms it.</div>
+  <div class="card" id="apCard" hidden>
+    <h2>WiFi setup<span class="sub">The controller is running its own access point</span></h2>
+    <form id="apForm">
+      <div class="field"><label for="apSsid">Network (SSID)</label><input id="apSsid" name="ssid" required autocomplete="off"></div>
+      <div class="field"><label for="apPass">Password</label><input id="apPass" name="password" type="password" placeholder="leave empty to keep the saved one"></div>
+      <div class="field"><label for="apUrl">wfweb API URL</label><input id="apUrl" name="wfweb_url" required></div>
+      <div class="btns"><button class="btn primary" type="submit">Connect</button></div>
+    </form>
+  </div>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card">
+        <h2>Radio<span class="sub" id="radioSub">–</span></h2>
+        <div class="readout">
+          <div class="freq" id="freq">–</div>
+          <div class="mode" id="mode">–</div>
+        </div>
+        <div class="swr">
+          <div class="swr-top"><span class="swr-val" id="swrVal">–</span><span>SWR</span><span class="swr-src" id="swrSrc"></span></div>
+          <div class="swr-bar"><div class="mark" id="swrMark" style="left:0"></div></div>
+          <div class="swr-scale"><span>1.0</span><span>1.5</span><span>2</span><span>3</span><span>5+</span></div>
+        </div>
+        <div class="stats">
+          <div class="stat"><label>Position</label><div id="stPos">–</div><small id="stTarget">steps</small></div>
+          <div class="stat"><label>Capacitor</label><div id="stPf">–</div><small>pF (approx.)</small></div>
+          <div class="stat"><label>Lands at</label><div id="stLand">–</div><small id="stLandWhy">for this frequency</small></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Capacitor<span class="sub" id="dialSub"></span></h2>
+        <div class="dial-wrap"><svg id="dial" viewBox="0 0 400 380" role="img" aria-label="Capacitor position dial"></svg></div>
+        <div class="jog" role="group" aria-label="Jog the motor">
+          <button class="btn minus" data-step="-100">−100</button><button class="btn minus" data-step="-10">−10</button>
+          <button class="btn minus" data-step="-5">−5</button><button class="btn minus" data-step="-1">−1</button>
+          <button class="btn plus" data-step="1">+1</button><button class="btn plus" data-step="5">+5</button>
+          <button class="btn plus" data-step="10">+10</button><button class="btn plus" data-step="100">+100</button>
+        </div>
+        <div class="hint"><kbd>←</kbd> <kbd>→</kbd> 1 step · with <kbd>Shift</kbd> 10 · with <kbd>Alt</kbd> 100 · <kbd>Esc</kbd> aborts a tune</div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card">
+        <h2>Tune<span class="sub" id="tuneSub"></span></h2>
+        <div class="tune-actions">
+          <button class="btn primary" id="tuneBtn">TUNE</button>
+          <button class="btn" id="swrBtn">SWR</button>
+          <button class="btn danger" id="abortBtn" hidden>Abort</button>
+        </div>
+        <div class="tune-state" id="tuneState"></div>
+        <div class="chart-empty" id="chartEmpty">The SWR curve is drawn here while the capacitor sweeps.</div>
+        <svg id="chart" viewBox="0 0 600 250" role="img" aria-label="SWR against motor position"></svg>
+        <div class="legend" id="chartLegend"><span><i style="background:var(--accent)"></i>sweep up</span><span><i style="background:var(--amber)"></i>sweep down</span><span><i style="background:var(--text);height:2px"></i>centre</span></div>
+      </section>
+
+      <section class="card">
+        <h2>Memories<span class="sub" id="memSub"></span></h2>
+        <div class="bands" id="bands"></div>
+        <svg id="map" viewBox="0 0 600 190" role="img" aria-label="Memory map for the selected band"></svg>
+        <div class="mem-list" id="memList"></div>
+        <div class="mem-actions">
+          <button class="btn" id="saveBtn">Save position as memory</button>
+        </div>
+      </section>
+    </div>
+  </div>
+  <footer id="footer">K1FM QRO Loop Controller</footer>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" aria-label="Settings">
+  <div style="display:flex;align-items:center;justify-content:space-between">
+    <b style="letter-spacing:.12em">SETTINGS</b>
+    <button class="icon-btn" id="closeSettings" aria-label="Close">✕</button>
+  </div>
+  <h3>Automation</h3>
+  <div class="row"><div>Radio control<p>Follow the radio through wfweb</p></div><label class="switch"><input type="checkbox" id="setRadio"><span></span></label></div>
+  <div class="row"><div>Automatic memories<p>Move the motor as the VFO changes (no transmit)</p></div><label class="switch"><input type="checkbox" id="setAuto"><span></span></label></div>
+  <div class="row"><div>Tune after selecting a memory<p>One short low-power carrier on the memory's frequency</p></div><label class="switch"><input type="checkbox" id="setTuneSel"><span></span></label></div>
+  <h3>Position</h3>
+  <div class="row"><div>Adjust mode<p>Jog to the true dip, then leave adjust mode to re-reference the counter there</p></div><label class="switch"><input type="checkbox" id="setAdjust"><span></span></label></div>
+  <div class="field"><label for="posInput">Set current position (steps)</label><input id="posInput" type="number" min="0"></div>
+  <div class="btns"><button class="btn" id="posBtn">Set position</button></div>
+  <div class="field"><label for="endInput">Endstop (steps)</label><input id="endInput" type="number" min="1"></div>
+  <div class="btns"><button class="btn" id="endBtn">Set endstop</button></div>
+  <p class="hint" id="motionInfo"></p>
+  <h3>Memories</h3>
+  <div class="btns"><button class="btn" id="exportBtn">Export JSON</button><button class="btn" id="importBtn">Import JSON…</button><input type="file" id="importFile" accept="application/json,.json" hidden></div>
+  <h3>Network</h3>
+  <div class="field"><label for="urlInput">wfweb API URL</label><input id="urlInput"></div>
+  <div class="btns"><button class="btn" id="urlBtn">Save URL</button><button class="btn danger" id="discBtn">Disconnect WiFi</button></div>
+  <p class="hint" id="netInfo"></p>
+</aside>
+
+<dialog id="dlg"><form method="dialog"><h3 id="dlgTitle"></h3><p id="dlgText"></p><div id="dlgBody"></div>
+  <div class="btns" style="justify-content:flex-end"><button class="btn ghost" value="cancel">Cancel</button><button class="btn primary" id="dlgOk" value="ok">OK</button></div></form></dialog>
+<div class="toasts" id="toasts"></div>
+
+<script>
+"use strict";
+{ const t = new URLSearchParams(location.search).get("theme"); if (t) document.documentElement.dataset.theme = t; }
+// ─────────────────────────────────────────────────────────────────────────
+// State and helpers
+// ─────────────────────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const S = {
+  info: null, ctrl: null, settings: null, mems: [], tune: null, motion: null,
+  radio: { ok: false, hz: 0, mode: "", filter: 0, tx: false, swr: 0, power: 0 },
+  ctrlOk: false, band: null, bandManual: false, lastSwr: null, lastSwrWhen: "", tuneWasBusy: false,
+};
+const BANDS = [
+  ["160m", 1800, 2000, "#ff6b6b"], ["80m", 3500, 4000, "#ffa94d"], ["60m", 5250, 5450, "#ffd43b"],
+  ["40m", 7000, 7300, "#a9e34b"], ["30m", 10100, 10150, "#38d9a9"], ["20m", 14000, 14350, "#3bc9db"],
+  ["17m", 18068, 18168, "#4dabf7"], ["15m", 21000, 21450, "#748ffc"], ["12m", 24890, 24990, "#b197fc"],
+  ["10m", 28000, 29700, "#f783ac"],
+];
+const GEN = ["GEN", 0, 0, "#adb5bd"];
+const bandOf = khz => BANDS.find(b => khz >= b[1] && khz <= b[2]) || GEN;
+const SVGNS = "http://www.w3.org/2000/svg";
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const fmt = (n, d = 0) => (n == null || isNaN(n)) ? "–" : Number(n).toFixed(d);
+// Approximate capacitance, same curve as calculatePF() in the firmware
+function pF(s) {
+  if (s < 0 || s > 22200) return NaN;
+  if (s <= 18000) return (25.9 - 500) / 18000 * s + 500;
+  if (s <= 20500) { const m = (7 - 25.9) / 2500; return m * s + (25.9 - m * 18000); }
+  const m = (5 - 7) / 1700; return m * s + (7 - m * 20500);
+}
+function stepsForPf(p) {   // inverse of pF() on its first segment (good enough for scale labels)
+  return (p - 500) / ((25.9 - 500) / 18000);
+}
+
+async function api(path, opt = {}) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), opt.timeout || 4000);
+  try {
+    const r = await fetch(path, { ...opt, signal: ctl.signal });
+    const txt = await r.text();
+    let body = txt; try { body = JSON.parse(txt); } catch (e) {}
+    if (!r.ok) { const err = new Error((body && (body.error || body.description)) || txt || r.statusText); err.status = r.status; throw err; }
+    return body;
+  } finally { clearTimeout(t); }
+}
+const post = (p, body) => api(p, { method: "POST", headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+const put = (p, body) => api(p, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+function toast(msg, kind = "") {
+  const t = document.createElement("div");
+  t.className = "toast " + kind; t.textContent = msg;
+  $("toasts").appendChild(t);
+  setTimeout(() => t.remove(), kind === "bad" ? 6000 : 3500);
+}
+function confirmDlg(title, text, okLabel = "OK", bodyEl = null) {
+  return new Promise(res => {
+    const d = $("dlg"); $("dlgTitle").textContent = title; $("dlgText").textContent = text;
+    const b = $("dlgBody"); b.innerHTML = ""; if (bodyEl) b.appendChild(bodyEl);
+    $("dlgOk").textContent = okLabel;
+    d.onclose = () => res(d.returnValue === "ok");
+    d.showModal();
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Polling
+// ─────────────────────────────────────────────────────────────────────────
+const wfBase = () => (S.info && S.info.wfwebUrl) || "";
+const busy = () => S.ctrl && (S.ctrl.moving || S.ctrl.tuning);
+
+async function pollCtrl() {
+  try {
+    S.ctrl = await api("/api/v1/status", { timeout: 3000 });
+    S.ctrlOk = true;
+    if (S.ctrl.tuning && !S.tuneWasBusy) pollTune();          // started elsewhere (menu, memory selection)
+    S.tuneWasBusy = S.ctrl.tuning;
+  } catch (e) { S.ctrlOk = false; }
+  render();
+  setTimeout(pollCtrl, busy() ? 400 : 1000);
+}
+
+async function pollRadio() {
+  const base = wfBase();
+  let next = 1000;
+  if (base) {
+    try {
+      const st = await api(base + "/status", { timeout: 2500 });
+      S.radio = { ok: true, hz: st.frequency, mode: st.mode, filter: st.filter, tx: !!st.transmitting,
+                  swr: st.swrMeter, power: st.powerMeter };
+      if (S.radio.tx && S.radio.power > 0.5) { S.lastSwr = S.radio.swr; S.lastSwrWhen = "live"; }
+      if (S.radio.tx || (S.ctrl && S.ctrl.tuning)) next = 250;
+    } catch (e) { S.radio.ok = false; S.radio.tx = false; }
+  }
+  renderRadio();
+  setTimeout(pollRadio, next);
+}
+
+async function pollTune() {
+  try {
+    S.tune = await api("/api/v1/tune/last", { timeout: 3000 });
+  } catch (e) {}
+  renderTune();
+  if (S.tune && S.tune.state !== "idle") { setTimeout(pollTune, 400); return; }
+  if (S.tune && S.tune.outcome && S.tune.outcome !== "none" && S.tune.swr > 0) {
+    S.lastSwr = S.tune.swr; S.lastSwrWhen = S.tune.outcome === "measured" ? "measured" : "after tune";
+  }
+  loadMemories();
+}
+
+async function loadMemories() {
+  try { S.mems = await api("/api/v1/memories"); } catch (e) { return; }
+  renderMemories();
+}
+async function loadSettings() {
+  try { S.settings = await api("/api/v1/settings"); } catch (e) { return; }
+  $("setRadio").checked = S.settings.wfwebActive; $("setAuto").checked = S.settings.automaticMemorySelection;
+  $("setTuneSel").checked = S.settings.tuneOnSelect; $("urlInput").value = S.settings.wfwebUrl;
+  $("endInput").value = S.settings.endstopSteps;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Rendering
+// ─────────────────────────────────────────────────────────────────────────
+function render() {
+  const c = S.ctrl;
+  $("pillCtrl").className = "pill " + (S.ctrlOk ? "ok" : "bad");
+  const ps = $("pillState");
+  if (c && (c.tuning || c.moving)) {
+    ps.hidden = false; ps.className = "pill busy"; ps.lastChild.textContent = c.tuning ? "Tuning" : "Moving";
+  } else ps.hidden = true;
+  if (!c) return;
+  $("unsureBanner").classList.toggle("show", !!c.positionUnsure);
+  $("stPos").textContent = c.currentSteps;
+  $("stTarget").textContent = c.moving ? "→ " + c.targetSteps : "steps";
+  $("stPf").textContent = fmt(pF(c.currentSteps), 1);
+  const busyNow = c.tuning;
+  $("tuneBtn").disabled = busyNow || !c.wfwebActive; $("swrBtn").disabled = busyNow || !c.wfwebActive;
+  $("abortBtn").hidden = !busyNow;
+  $("tuneBtn").textContent = busyNow ? "TUNING…" : "TUNE";
+  document.querySelectorAll(".jog .btn").forEach(b => b.disabled = busyNow);
+  $("tuneSub").textContent = c.wfwebActive ? "" : "radio control is off";
+  renderDial();
+  renderLanding();
+  markCurrentMemory();
+}
+
+function renderRadio() {
+  const r = S.radio;
+  $("pillRadio").className = "pill " + (r.ok ? "ok" : (wfBase() ? "bad" : ""));
+  const pr = $("pillRadio");
+  if (r.tx) { pr.className = "pill tx"; pr.lastChild.textContent = "TX " + fmt(r.power, 1) + " W"; }
+  else pr.lastChild.textContent = "Radio";
+  const hz = r.ok ? r.hz : (S.ctrl ? S.ctrl.currentFrequency * 1000 : 0);
+  if (hz) {
+    const mhz = Math.floor(hz / 1e6), khz = Math.floor(hz / 1e3) % 1000, h = hz % 1000;
+    $("freq").innerHTML = mhz + "." + String(khz).padStart(3, "0") + "<span class='hz'>." + String(h).padStart(3, "0") + "</span><span class='unit'>MHz</span>";
+  }
+  $("mode").textContent = r.ok ? (r.mode + (r.filter ? " · FIL" + r.filter : "")) : "–";
+  const bandNow = bandOf(Math.round(hz / 1000))[0];
+  $("radioSub").textContent = r.ok ? bandNow : (wfBase() ? "wfweb unreachable" : "");
+  if (bandNow !== S.lastRadioBand) { S.lastRadioBand = bandNow; if (!S.bandManual && S.mems.length) renderMemories(); }
+  const swr = S.lastSwr;
+  $("swrVal").textContent = swr ? fmt(swr, 2) : "–";
+  $("swrSrc").textContent = S.lastSwrWhen;
+  // log-ish scale: 1 -> 0 %, 1.5 -> 25 %, 2 -> 45 %, 3 -> 70 %, 5 -> 100 %
+  const pos = swr ? Math.min(1, Math.log(swr) / Math.log(5)) : 0;
+  $("swrMark").style.left = "calc(" + (pos * 100).toFixed(1) + "% - 2px)";
+  renderLanding();
+}
+
+// Where the firmware would put the motor for the radio's frequency: the
+// nearest memory within 50 kHz, otherwise interpolation between memories
+// within 1 MHz on each side (same rules as the tuner's pre-positioning).
+function landingFor(khz) {
+  if (!S.mems.length || !khz) return null;
+  let best = null;
+  for (const m of S.mems) { const d = Math.abs(m.khz - khz); if (d <= 50 && (!best || d < Math.abs(best.khz - khz))) best = m; }
+  if (best) return { steps: best.steps, why: best.khz === khz ? "memory" : "memory " + best.khz + " kHz" };
+  let lo = null, hi = null;
+  for (const m of S.mems) {
+    if (m.khz < khz && khz - m.khz <= 1000 && (!lo || m.khz > lo.khz)) lo = m;
+    if (m.khz > khz && m.khz - khz <= 1000 && (!hi || m.khz < hi.khz)) hi = m;
+  }
+  if (lo && hi) return { steps: Math.round(lo.steps + (khz - lo.khz) / (hi.khz - lo.khz) * (hi.steps - lo.steps)), why: "interpolated" };
+  return null;
+}
+function radioKhz() { return S.radio.ok ? Math.round(S.radio.hz / 1000) : (S.ctrl ? S.ctrl.currentFrequency : 0); }
+function renderLanding() {
+  const l = landingFor(radioKhz());
+  $("stLand").textContent = l ? l.steps : "–";
+  $("stLandWhy").textContent = l ? (l.why + (S.ctrl ? " · Δ " + (l.steps - S.ctrl.currentSteps) : "")) : "no nearby memory";
+}
+
+// ── Dial ─────────────────────────────────────────────────────────────────
+// Outer ring: the whole travel, 0..endstop over 270°, memories as band-coloured
+// ticks.  Inner ring: ±ZOOM steps around the motor, which always sits at the
+// top; nearby memories slide past as the capacitor turns.
+const CX = 200, CY = 196, R = 158, RZ = 104, ZOOM = 300;
+let dialBuilt = false, dialEnd = 0, dialMemKey = "";
+const ang = (s, end) => 135 + 270 * Math.max(0, Math.min(1, s / end));
+function polar(r, deg) { const a = deg * Math.PI / 180; return [CX + r * Math.cos(a), CY + r * Math.sin(a)]; }
+function arcPath(r, a0, a1) {
+  const [x0, y0] = polar(r, a0), [x1, y1] = polar(r, a1);
+  return `M ${x0} ${y0} A ${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1} ${y1}`;
+}
+function buildDial(end) {
+  const svg = $("dial"); svg.innerHTML = "";
+  const defs = el("defs", {}, svg);
+  const g = el("linearGradient", { id: "trackGrad", x1: "0", x2: "1" }, defs);
+  el("stop", { offset: "0", "stop-color": "#ff6b6b", "stop-opacity": ".55" }, g);
+  el("stop", { offset: ".5", "stop-color": "#46d9c8", "stop-opacity": ".55" }, g);
+  el("stop", { offset: "1", "stop-color": "#748ffc", "stop-opacity": ".55" }, g);
+  const glow = el("filter", { id: "glow", x: "-50%", y: "-50%", width: "200%", height: "200%" }, defs);
+  el("feGaussianBlur", { stdDeviation: "3", result: "b" }, glow);
+  const fm = el("feMerge", {}, glow); el("feMergeNode", { in: "b" }, fm); el("feMergeNode", { in: "SourceGraphic" }, fm);
+
+  el("path", { d: arcPath(R, 135, 405), stroke: "url(#trackGrad)", "stroke-width": 6, fill: "none", "stroke-linecap": "round" }, svg);
+  el("path", { d: arcPath(RZ, 135, 405), stroke: "var(--line-2)", "stroke-width": 1.5, fill: "none", "stroke-dasharray": "2 4" }, svg);
+  // capacitance scale
+  for (const p of [400, 300, 200, 100, 50]) {
+    const s = stepsForPf(p); if (s < 0 || s > end) continue;
+    const a = ang(s, end), [x1, y1] = polar(R - 7, a), [x2, y2] = polar(R - 13, a), [tx, ty] = polar(R - 25, a);
+    el("line", { x1, y1, x2, y2, stroke: "var(--faint)", "stroke-width": 1 }, svg);
+    const t = el("text", { x: tx, y: ty + 3, "text-anchor": "middle", class: "dial-label" }, svg); t.textContent = p + "p";
+  }
+  el("g", { id: "memTicks" }, svg);
+  el("g", { id: "zoomTicks" }, svg);
+  // zoom-ring centre marker (the motor)
+  const [mx, my] = polar(RZ + 9, 270);
+  el("path", { d: `M ${mx - 6} ${my - 8} L ${mx + 6} ${my - 8} L ${mx} ${my}`, fill: "var(--accent)" }, svg);
+  // needles
+  const target = el("g", { id: "targetNeedle", class: "needle", opacity: 0 }, svg);
+  el("line", { x1: CX, y1: CY, x2: CX + R - 4, y2: CY, stroke: "var(--amber)", "stroke-width": 2, "stroke-dasharray": "5 5" }, target);
+  const needle = el("g", { id: "needle", class: "needle", filter: "url(#glow)" }, svg);
+  el("line", { x1: CX + RZ + 14, y1: CY, x2: CX + R + 14, y2: CY, stroke: "var(--accent)", "stroke-width": 4, "stroke-linecap": "round" }, needle);
+  // centre readout
+  el("circle", { cx: CX, cy: CY, r: 64, fill: "var(--panel)", stroke: "var(--line)" }, svg);
+  const t1 = el("text", { id: "dialSteps", x: CX, y: CY + 6, "text-anchor": "middle", class: "dial-center-steps" }, svg); t1.textContent = "–";
+  const t2 = el("text", { id: "dialSub2", x: CX, y: CY + 28, "text-anchor": "middle", class: "dial-center-sub" }, svg); t2.textContent = "STEPS";
+  const t3 = el("text", { x: CX, y: CY - 30, "text-anchor": "middle", class: "dial-center-sub" }, svg); t3.textContent = "±" + ZOOM + " ZOOM";
+  const [lx, ly] = polar(R + 4, 135), [rx, ry] = polar(R + 4, 405);
+  const l0 = el("text", { x: lx - 4, y: ly + 18, "text-anchor": "middle", class: "dial-label" }, svg); l0.textContent = "0";
+  const l1 = el("text", { x: rx + 4, y: ry + 18, "text-anchor": "middle", class: "dial-label" }, svg); l1.textContent = end;
+  dialBuilt = true; dialEnd = end; dialMemKey = "";
+}
+function renderDial() {
+  const c = S.ctrl; if (!c) return;
+  const end = c.endstopSteps || 22200;
+  if (!dialBuilt || end !== dialEnd) buildDial(end);
+  // outer memory ticks (rebuilt only when memories change)
+  const key = S.mems.map(m => m.khz + ":" + m.steps).join(",");
+  if (key !== dialMemKey) {
+    const g = $("memTicks"); g.innerHTML = "";
+    for (const m of S.mems) {
+      const a = ang(m.steps, end), [x1, y1] = polar(R + 6, a), [x2, y2] = polar(R + 20, a);
+      const ln = el("line", { x1, y1, x2, y2, stroke: bandOf(m.khz)[3], "stroke-width": 2.5, "stroke-linecap": "round" }, g);
+      el("title", {}, ln).textContent = m.khz + " kHz · " + m.steps + " steps";
+    }
+    dialMemKey = key;
+  }
+  const cur = c.currentSteps;
+  $("needle").style.transform = `rotate(${ang(cur, end)}deg)`;
+  $("needle").style.transformOrigin = `${CX}px ${CY}px`;
+  const tn = $("targetNeedle");
+  tn.style.transformOrigin = `${CX}px ${CY}px`;
+  tn.style.transform = `rotate(${ang(c.targetSteps, end)}deg)`;
+  tn.setAttribute("opacity", c.moving && c.targetSteps !== cur ? 1 : 0);
+  $("dialSteps").textContent = cur;
+  $("dialSub2").textContent = c.moving ? "→ " + c.targetSteps : fmt(pF(cur), 1) + " pF";
+  // inner zoom ring: one persistent element per memory, moved with a transition
+  const zg = $("zoomTicks");
+  const seen = new Set();
+  const near = S.mems.filter(m => Math.abs(m.steps - cur) <= ZOOM * 1.2)
+                     .sort((a, b) => Math.abs(a.steps - cur) - Math.abs(b.steps - cur));
+  near.forEach((m, i) => {
+    const id = "z" + m.khz; seen.add(id); seen.add(id + "l");
+    let t = document.getElementById(id), lb = document.getElementById(id + "l");
+    if (!t) {
+      // the tick rotates with the ring; its label only translates, so it stays upright
+      t = el("g", { id, class: "tick" }, zg);
+      t.style.transformOrigin = `${CX}px ${CY}px`;
+      el("line", { x1: CX + RZ - 8, y1: CY, x2: CX + RZ + 8, y2: CY, stroke: bandOf(m.khz)[3], "stroke-width": 3, "stroke-linecap": "round" }, t);
+      lb = el("text", { id: id + "l", x: 0, y: 3.5, "text-anchor": "middle", class: "tick zoom-label", fill: bandOf(m.khz)[3] }, zg);
+      lb.textContent = m.khz;
+    }
+    const a = 270 + 135 * (m.steps - cur) / ZOOM;
+    const [lx, ly] = polar(RZ - 24, a);
+    t.style.transform = `rotate(${a}deg)`;
+    lb.style.transform = `translate(${lx}px, ${ly}px)`;
+    const vis = Math.abs(m.steps - cur) <= ZOOM && i < 8 ? 1 : 0;
+    t.style.opacity = vis; lb.style.opacity = vis;
+  });
+  [...zg.children].forEach(ch => { if (!seen.has(ch.id)) ch.remove(); });
+  const nearest = near[0];
+  $("dialSub").textContent = nearest ? "nearest memory " + nearest.khz + " kHz (" + (nearest.steps - cur >= 0 ? "+" : "") + (nearest.steps - cur) + ")" : "";
+}
+
+// ── Tune chart ───────────────────────────────────────────────────────────
+function renderTune() {
+  const t = S.tune; const svg = $("chart"); svg.innerHTML = "";
+  // Draw at the element's real width so labels are true size on a phone.
+  const W = Math.max(300, Math.round(svg.clientWidth || svg.parentElement.clientWidth || 600)), H = 240, L = 40, Rt = 12, T = 12, B = 30;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  // The meter updates ~5 times a second, so each value is read several
+  // times while the capacitor moves on: plot only the first reading of each
+  // value, which is what the tuner uses too.
+  const dedupe = pts => pts.filter((p, i) => i === 0 || p[1] !== pts[i - 1][1]);
+  const up = dedupe((t && t.up) || []), down = dedupe((t && t.down) || []);
+  const all = up.concat(down);
+  const st = $("tuneState");
+  const empty = !t || (!all.length && t.state === "idle");
+  svg.style.display = empty ? "none" : ""; $("chartLegend").hidden = empty; $("chartEmpty").hidden = !empty;
+  if (empty) {
+    st.innerHTML = t && t.outcome === "measured" && t.swr > 0 ? "Last measurement: SWR <b>" + t.swr.toFixed(2) + "</b>" + (t.khz ? " at <b>" + t.khz + "</b> kHz" : "") : "";
+    return;
+  }
+  let x0 = t.windowLo || Math.min(...all.map(p => p[0])), x1 = t.windowHi || Math.max(...all.map(p => p[0]));
+  if (all.length) { x0 = Math.min(x0, ...all.map(p => p[0])); x1 = Math.max(x1, ...all.map(p => p[0])); }
+  if (x1 - x0 < 10) { x0 -= 5; x1 += 5; }
+  const yMax = Math.max(2, Math.min(5, Math.max(1.5, ...all.map(p => p[1])) + 0.2));
+  const X = v => L + (v - x0) / (x1 - x0) * (W - L - Rt), Y = v => T + (1 - (v - 1) / (yMax - 1)) * (H - T - B);
+  // grid
+  for (let v = 1; v <= yMax + 1e-6; v += (yMax > 3 ? 1 : 0.5)) {
+    el("line", { x1: L, x2: W - Rt, y1: Y(v), y2: Y(v), class: "axis", opacity: v === 1 ? 1 : .5 }, svg);
+    const tx = el("text", { x: L - 6, y: Y(v) + 3, "text-anchor": "end", class: "axis-label" }, svg); tx.textContent = v.toFixed(1);
+  }
+  const span = x1 - x0, pxPerStep = (W - L - Rt) / span;
+  const stepTick = [5, 10, 20, 25, 50, 100, 200, 500].find(v => v * pxPerStep >= 55) || 1000;
+  for (let v = Math.ceil(x0 / stepTick) * stepTick; v <= x1; v += stepTick) {
+    const tx = el("text", { x: X(v), y: H - 10, "text-anchor": "middle", class: "axis-label" }, svg); tx.textContent = v;
+  }
+  if (t.level > 1) {
+    el("line", { x1: L, x2: W - Rt, y1: Y(t.level), y2: Y(t.level), class: "level" }, svg);
+    const tx = el("text", { x: L + 6, y: Y(t.level) - 6, class: "axis-label" }, svg); tx.textContent = "level " + t.level.toFixed(2);
+  }
+  const line = (pts, cls) => {
+    if (pts.length < 1) return;
+    el("polyline", { points: pts.map(p => X(p[0]) + "," + Y(Math.min(p[1], yMax))).join(" "), class: cls }, svg);
+  };
+  line(up, "trace-up"); line(down, "trace-down");
+  const lastUp = up[up.length - 1], lastDown = down[down.length - 1];
+  if (t.state === "running") {
+    const p = down.length ? lastDown : lastUp;
+    if (p) el("circle", { cx: X(p[0]), cy: Y(Math.min(p[1], yMax)), r: 5, class: down.length ? "dot-down" : "dot-up" }, svg)
+             .appendChild(el("animate", { attributeName: "r", values: "4;7;4", dur: "1s", repeatCount: "indefinite" }));
+  }
+  const cr = t.crossings || {};
+  [["up", "var(--accent)"], ["down", "var(--amber)"]].forEach(([k, col]) => (cr[k] || []).forEach(x => {
+    if (x != null && t.level > 1) el("circle", { cx: X(x), cy: Y(t.level), r: 3.5, fill: "var(--panel)", stroke: col, "stroke-width": 2 }, svg);
+  }));
+  if (t.centre != null && t.state === "idle") {
+    el("line", { x1: X(t.centre), x2: X(t.centre), y1: T, y2: H - B, class: "centre" }, svg);
+    const tx = el("text", { x: X(t.centre) + 6, y: T + 12, class: "axis-label", fill: "var(--text)" }, svg); tx.textContent = "centre " + t.centre.toFixed(1);
+  }
+  if (S.ctrl) {
+    const cx = X(Math.max(x0, Math.min(x1, S.ctrl.currentSteps)));
+    el("path", { d: `M ${cx - 6} ${H - B + 10} L ${cx + 6} ${H - B + 10} L ${cx} ${H - B + 2} Z`, fill: "var(--accent)" }, svg);
+  }
+  // status line
+  const parts = [];
+  if (t.state === "pending") parts.push("Waiting for the motor and the radio…");
+  else if (t.state === "running") parts.push(down.length ? "Sweeping down" : up.length ? "Sweeping up" : "Keying up");
+  else {
+    const words = { ok: "Tuned", measured: "Measured", "not found": "No dip found", aborted: "Aborted", "no rf": "No RF output", "radio transmitting": "Radio was transmitting", "radio unreachable": "Radio unreachable" };
+    parts.push(words[t.outcome] || t.outcome);
+  }
+  if (t.khz) parts.push("<b>" + t.khz + "</b> kHz");
+  if (t.state === "idle" && t.swr > 0) parts.push("SWR <b>" + t.swr.toFixed(2) + "</b>");
+  if (t.carrierMs) parts.push("carrier <b>" + (t.carrierMs / 1000).toFixed(1) + "</b> s");
+  st.innerHTML = parts.join(" · ");
+}
+
+// ── Memories ─────────────────────────────────────────────────────────────
+// Off-trend check: fit steps = a + b·kHz over the band's memories and flag
+// those whose residual stands out (robust threshold from the median).
+function trendFlags(list) {
+  const flags = new Map();
+  if (list.length < 4) return flags;
+  const n = list.length, mx = list.reduce((s, m) => s + m.khz, 0) / n, my = list.reduce((s, m) => s + m.steps, 0) / n;
+  let sxx = 0, sxy = 0; list.forEach(m => { sxx += (m.khz - mx) ** 2; sxy += (m.khz - mx) * (m.steps - my); });
+  const b = sxx ? sxy / sxx : 0, a = my - b * mx;
+  const res = list.map(m => m.steps - (a + b * m.khz));
+  const med = res.map(Math.abs).sort((p, q) => p - q)[Math.floor(n / 2)];
+  const thr = Math.max(12, 3 * med);
+  list.forEach((m, i) => { if (Math.abs(res[i]) > thr) flags.set(m.index, Math.round(res[i])); });
+  return flags;
+}
+function renderMemories() {
+  const groups = new Map();
+  S.mems.forEach(m => { const b = bandOf(m.khz); if (!groups.has(b[0])) groups.set(b[0], { band: b, list: [] }); groups.get(b[0]).list.push(m); });
+  const order = BANDS.map(b => b[0]).concat(["GEN"]).filter(n => groups.has(n));
+  const rb = bandOf(radioKhz())[0];
+  if (!S.bandManual && groups.has(rb)) S.band = rb;            // follow the radio until a band is picked
+  if (!S.band || !groups.has(S.band)) S.band = groups.has(rb) ? rb : order[0];
+  const bands = $("bands"); bands.innerHTML = "";
+  order.forEach(name => {
+    const g = groups.get(name), b = document.createElement("button");
+    b.className = "band" + (name === S.band ? " active" : "");
+    b.innerHTML = `<i style="background:${g.band[3]}"></i>${name}<small>${g.list.length}</small>`;
+    b.onclick = () => { S.band = name; S.bandManual = name !== rb; renderMemories(); };
+    bands.appendChild(b);
+  });
+  $("memSub").textContent = S.mems.length + " of 50";
+  const g = groups.get(S.band);
+  const list = g ? g.list.slice().sort((p, q) => p.khz - q.khz) : [];
+  const flags = trendFlags(list);
+  renderMap(list, g ? g.band : GEN, flags);
+  const box = $("memList"); box.innerHTML = "";
+  if (!list.length) { box.innerHTML = "<div class='empty'>No memories yet. Tune, then save the position.</div>"; return; }
+  list.forEach(m => {
+    const row = document.createElement("div");
+    row.className = "mem"; row.dataset.index = m.index; row.dataset.steps = m.steps;
+    const f = flags.get(m.index);
+    row.innerHTML = `<span class="sw" style="background:${g.band[3]}"></span>
+      <span><span class="k">${m.khz}</span> <span class="s">kHz</span>${f ? `<span class="flag" title="Far from the band's trend line: may be stale">off trend ${f > 0 ? "+" : ""}${f}</span>` : ""}</span>
+      <span class="s">${m.steps}</span><span class="d"></span>
+      <button class="del" title="Delete ${m.khz} kHz" aria-label="Delete">✕</button>`;
+    row.onclick = e => { if (e.target.closest(".del")) return; selectMemory(m); };
+    row.querySelector(".del").onclick = () => deleteMemory(m);
+    box.appendChild(row);
+  });
+  markCurrentMemory();
+}
+function markCurrentMemory() {
+  const c = S.ctrl; if (!c) return;
+  document.querySelectorAll(".mem").forEach(r => {
+    const s = +r.dataset.steps, d = s - c.currentSteps;
+    r.classList.toggle("current", +r.dataset.index === c.currentMemory && Math.abs(d) <= 3);
+    r.querySelector(".d").textContent = d === 0 ? "here" : (d > 0 ? "+" : "") + d;
+  });
+}
+function renderMap(list, band, flags) {
+  const svg = $("map"); svg.innerHTML = "";
+  const W = Math.max(300, Math.round(svg.clientWidth || svg.parentElement.clientWidth || 600)), H = 190, L = 50, Rt = 14, T = 14, B = 26;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  if (list.length < 1) return;
+  const rk = radioKhz(), land = landingFor(rk), inBand = bandOf(rk)[0] === band[0];
+  let k0 = band[1] || Math.min(...list.map(m => m.khz)), k1 = band[2] || Math.max(...list.map(m => m.khz));
+  if (k1 - k0 < 20) { k0 -= 10; k1 += 10; }
+  const ys = list.map(m => m.steps).concat(S.ctrl ? [S.ctrl.currentSteps] : []).concat(land && inBand ? [land.steps] : []);
+  let s0 = Math.min(...ys), s1 = Math.max(...ys); const pad = Math.max(10, (s1 - s0) * 0.12); s0 -= pad; s1 += pad;
+  const X = k => L + (k - k0) / (k1 - k0) * (W - L - Rt), Y = s => T + (1 - (s - s0) / (s1 - s0)) * (H - T - B);
+  el("line", { x1: L, x2: W - Rt, y1: H - B, y2: H - B, class: "axis" }, svg);
+  [[k0, "start"], [(k0 + k1) / 2, "middle"], [k1, "end"]].forEach(([k, anchor]) => {
+    const t = el("text", { x: X(k), y: H - 8, "text-anchor": anchor, class: "axis-label" }, svg); t.textContent = Math.round(k);
+  });
+  [s0 + pad, s1 - pad].forEach(s => { const t = el("text", { x: L - 6, y: Y(s) + 3, "text-anchor": "end", class: "axis-label" }, svg); t.textContent = Math.round(s); });
+  if (S.ctrl && S.ctrl.currentSteps >= s0 && S.ctrl.currentSteps <= s1) {
+    el("line", { x1: L, x2: W - Rt, y1: Y(S.ctrl.currentSteps), y2: Y(S.ctrl.currentSteps), stroke: "var(--accent)", "stroke-dasharray": "3 5", opacity: .7 }, svg);
+  }
+  el("polyline", { points: list.map(m => X(m.khz) + "," + Y(m.steps)).join(" "), fill: "none", stroke: band[3], "stroke-width": 1.5, opacity: .5 }, svg);
+  list.forEach(m => {
+    const f = flags.has(m.index);
+    if (f) el("circle", { cx: X(m.khz), cy: Y(m.steps), r: 9, fill: "none", stroke: "var(--amber)", "stroke-width": 1.5, "stroke-dasharray": "2 2" }, svg);
+    const dot = el("circle", { cx: X(m.khz), cy: Y(m.steps), r: 5, fill: band[3], stroke: "var(--panel)", "stroke-width": 2, style: "cursor:pointer" }, svg);
+    el("title", {}, dot).textContent = m.khz + " kHz · " + m.steps + " steps" + (f ? " · off trend" : "");
+    dot.onclick = () => selectMemory(m);
+  });
+  if (inBand && rk) {
+    el("line", { x1: X(rk), x2: X(rk), y1: T, y2: H - B, stroke: "var(--text)", "stroke-width": 1, opacity: .6 }, svg);
+    const t = el("text", { x: Math.min(X(rk) + 6, W - 150), y: T + 10, class: "axis-label", fill: "var(--text)" }, svg);
+    t.textContent = rk + " kHz" + (land ? " → " + land.steps : "");
+    if (land) el("circle", { cx: X(rk), cy: Y(land.steps), r: 4.5, fill: "var(--panel)", stroke: "var(--text)", "stroke-width": 2 }, svg);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Actions
+// ─────────────────────────────────────────────────────────────────────────
+async function jog(n) {
+  if (busy() && S.ctrl.tuning) return;
+  try { await post(`/api/v1/step/${n > 0 ? "increase" : "decrease"}/${Math.abs(n)}`); pollSoon(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+let pollSoonT = 0;
+function pollSoon() { clearTimeout(pollSoonT); pollSoonT = setTimeout(async () => { try { S.ctrl = await api("/api/v1/status"); render(); } catch (e) {} }, 120); }
+
+async function startTune(measure) {
+  try {
+    await post(measure ? "/api/v1/swr" : "/api/v1/tune");
+    toast(measure ? "Measuring SWR…" : "Tuning: one short low-power carrier");
+    setTimeout(pollTune, 300); pollSoon();
+  } catch (e) { toast(e.message, "bad"); }
+}
+async function abortTune() { try { await post("/api/v1/tune/abort"); toast("Abort requested", "warn"); } catch (e) { toast(e.message, "bad"); } }
+
+async function selectMemory(m) {
+  try {
+    await post(`/api/v1/memories/${m.index}/select`);
+    const willTune = S.settings && S.settings.tuneOnSelect && S.ctrl && S.ctrl.wfwebActive;
+    toast(`Moving to ${m.khz} kHz` + (willTune ? ", then tuning" : ""));
+    pollSoon(); if (willTune) setTimeout(pollTune, 600);
+  } catch (e) { toast(e.message, "bad"); }
+}
+async function deleteMemory(m) {
+  if (!await confirmDlg("Delete memory?", `${m.khz} kHz at ${m.steps} steps will be removed.`, "Delete")) return;
+  try { await api(`/api/v1/memories/${m.index}`, { method: "DELETE" }); toast(`Deleted ${m.khz} kHz`); loadMemories(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+async function saveMemory() {
+  const box = document.createElement("div");
+  box.innerHTML = `<div class="field"><label>Frequency (kHz)</label><input id="svK" type="number" value="${radioKhz()}"></div>
+                   <div class="field"><label>Position (steps)</label><input id="svS" type="number" value="${S.ctrl ? S.ctrl.currentSteps : 0}"></div>`;
+  if (!await confirmDlg("Save memory", "Store this frequency/position pair. An existing memory at the same frequency is updated.", "Save", box)) return;
+  const khz = +$("svK").value, steps = +$("svS").value;
+  try { await post("/api/v1/memories", { khz, steps }); toast(`Saved ${khz} kHz → ${steps}`); loadMemories(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+
+// settings drawer
+function openDrawer(open) { $("drawer").classList.toggle("show", open); $("scrim").classList.toggle("show", open); if (open) { loadSettings(); loadMotion(); syncAdjust(); } }
+async function setSetting(body, label) { try { await put("/api/v1/settings", body); toast(label); loadSettings(); pollSoon(); } catch (e) { toast(e.message, "bad"); loadSettings(); } }
+async function loadMotion() {
+  try { S.motion = await api("/api/v1/motion"); $("motionInfo").textContent = `Motion profile: ${S.motion.maxSpeed} steps/s, ${S.motion.acceleration} steps/s² (default ${S.motion.defaults.maxSpeed}/${S.motion.defaults.acceleration})`; } catch (e) {}
+}
+async function syncAdjust() { try { $("setAdjust").checked = (await api("/adjust/status")) == 1; } catch (e) {} }
+async function formPost(path, data) {
+  return api(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(data).toString() });
+}
+
+function wire() {
+  document.querySelectorAll(".jog .btn").forEach(b => b.onclick = () => jog(+b.dataset.step));
+  $("tuneBtn").onclick = () => startTune(false);
+  $("swrBtn").onclick = () => startTune(true);
+  $("abortBtn").onclick = abortTune;
+  $("saveBtn").onclick = saveMemory;
+  $("openSettings").onclick = () => openDrawer(true);
+  $("closeSettings").onclick = () => openDrawer(false);
+  $("scrim").onclick = () => openDrawer(false);
+  $("setRadio").onchange = e => setSetting({ wfwebActive: e.target.checked }, "Radio control " + (e.target.checked ? "on" : "off"));
+  $("setAuto").onchange = e => setSetting({ automaticMemorySelection: e.target.checked }, "Automatic memories " + (e.target.checked ? "on" : "off"));
+  $("setTuneSel").onchange = e => setSetting({ tuneOnSelect: e.target.checked }, "Tune after selection " + (e.target.checked ? "on" : "off"));
+  $("setAdjust").onchange = async e => {
+    try { await api("/adjust/" + (e.target.checked ? "set" : "unset")); toast(e.target.checked ? "Adjust mode: jog to the dip, then switch off to re-reference" : "Position re-referenced"); pollSoon(); }
+    catch (err) { toast(err.message, "bad"); syncAdjust(); }
+  };
+  $("posBtn").onclick = async () => {
+    const v = $("posInput").value; if (v === "") return;
+    if (!await confirmDlg("Set position?", `The counter will read ${v} at the capacitor's current position. Memories stay where they are.`, "Set")) return;
+    try { await formPost("/set_position", { position: v }); toast("Position set to " + v); pollSoon(); } catch (e) { toast(e.message, "bad"); }
+  };
+  $("endBtn").onclick = async () => {
+    const v = +$("endInput").value; if (!v) return;
+    if (!await confirmDlg("Change endstop?", `The motor will never be driven beyond ${v} steps.`, "Change")) return;
+    setSetting({ endstopSteps: v }, "Endstop set to " + v);
+  };
+  $("urlBtn").onclick = () => setSetting({ wfwebUrl: $("urlInput").value.trim() }, "wfweb URL saved");
+  $("discBtn").onclick = async () => {
+    if (!await confirmDlg("Disconnect WiFi?", "The controller restarts as an access point (\"K1FM Loop Controller\") until WiFi is set up again.", "Disconnect")) return;
+    try { await api("/disconnect_wifi"); } catch (e) {}
+    toast("Restarting in access point mode", "warn");
+  };
+  $("exportBtn").onclick = async () => {
+    const mems = await api("/api/v1/memories");
+    const data = JSON.stringify(mems.map(m => ({ khz: m.khz, steps: m.steps })), null, 1);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+    a.download = "k1fm-loop-memories-" + new Date().toISOString().slice(0, 10) + ".json"; a.click();
+  };
+  $("importBtn").onclick = () => $("importFile").click();
+  $("importFile").onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    let list; try { list = JSON.parse(await f.text()); } catch (err) { toast("Not a JSON file", "bad"); return; }
+    if (!Array.isArray(list) || !list.every(m => m.khz > 0 && m.steps >= 0)) { toast("Expected [{khz, steps}, …]", "bad"); return; }
+    if (!await confirmDlg("Replace all memories?", `${S.mems.length} memories will be replaced by ${list.length} from ${f.name}. Export first if unsure.`, "Replace")) return;
+    try { const r = await put("/api/v1/memories", list); toast(`Imported ${r.imported} memories`); loadMemories(); } catch (err) { toast(err.message, "bad"); }
+  };
+  $("apForm").onsubmit = async e => {
+    e.preventDefault();
+    try { await formPost("/setup_wifi", { ssid: $("apSsid").value, password: $("apPass").value, wfweb_url: $("apUrl").value }); } catch (err) {}
+    toast("Saved: the controller restarts and joins " + $("apSsid").value, "warn");
+  };
+  document.addEventListener("keydown", e => {
+    if (e.target.closest("input, dialog")) return;
+    const n = e.altKey ? 100 : e.shiftKey ? 10 : 1;
+    if (e.key === "ArrowLeft") { e.preventDefault(); jog(-n); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); jog(n); }
+    else if (e.key === "Escape") { if (S.ctrl && S.ctrl.tuning) abortTune(); openDrawer(false); }
+  });
+}
+
+let resizeT = 0;
+window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { renderTune(); renderMemories(); }, 150); });
+
+async function init() {
+  wire();
+  try { S.info = await api("/api/v1/info"); } catch (e) { S.info = null; }
+  if (S.info) {
+    $("footer").textContent = `K1FM QRO Loop Controller ${S.info.version} · ${S.info.ip}`;
+    $("netInfo").textContent = `SSID ${S.info.ssid || "–"} · IP ${S.info.ip} · up ${Math.round(S.info.uptimeS / 60)} min`;
+    $("emuBanner").classList.toggle("show", S.info.emulator);
+    if (S.info.apMode) { $("apCard").hidden = false; $("apSsid").value = S.info.ssid; $("apUrl").value = S.info.wfwebUrl; }
+  }
+  await loadSettings();
+  await loadMemories();
+  pollCtrl(); pollRadio(); pollTune();
+  if (location.hash === "#settings") openDrawer(true);
+}
+init();
+</script>
+</body>
+</html>

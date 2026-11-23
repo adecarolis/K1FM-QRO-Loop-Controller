@@ -1,11 +1,21 @@
 #include "remote.h"
-#include "remote.html.h"
+#include <web_page.h>  // generated from web/index.html by tools/embed_web.py
 #include "version.h"
 #include <Preferences.h>
 #include "automation.h"
 #include "menu.h"
 
 WebServer server(80);
+
+// While a tune runs, the tuner keeps serving the web server; requests that
+// would move the motor, key the radio or change memories/settings are
+// refused with 409 until it finishes.
+static bool refuseWhileTuning() {
+    if (!tuneRunning()) return false;
+    server.send(409, "application/json",
+                "{\"status\":\"ERROR\",\"error\":\"tuning in progress\",\"description\":\"Tuning in progress\"}");
+    return true;
+}
 
 // WiFi credentials and intent, kept for background reconnection.
 static String wifiSsid;
@@ -17,71 +27,17 @@ static bool   wifiWanted = false;  // false = AP-only (never configured, or "dis
 // which briefly disturbs the fallback access point, so keep this generous.
 static const unsigned long WIFI_RETRY_INTERVAL_MS = 30000;
 
-String getHtmlContent() {
-    String htmlContent = htmlTemplate;
-    int pos = htmlContent.indexOf("{{VERSION}}");
-    if (pos != -1) {
-        htmlContent.replace("{{VERSION}}", VERSION);
-    }
-    pos = htmlContent.indexOf("{{AP_MODE}}");
-    if (pos != -1) {
-        htmlContent.replace("{{AP_MODE}}", WiFi.getMode() == WIFI_MODE_AP ? "true" : "false");
-    }
-    pos = htmlContent.indexOf("{{AP_MODE_SETUP}}");
-    if (pos != -1) {
-        if (WiFi.getMode() == WIFI_MODE_AP) {
-            String savedSsid = preferences.getString(SSID_KEY, "");
-            String savedPassword = preferences.getString(PASSWORD_KEY, "");
-            String savedWfwebUrl = preferences.getString(WFWEB_URL_KEY, "http://radio.k1fm.us:8081/api/v1/radio");
-            htmlContent.replace("{{AP_MODE_SETUP}}", R"rawliteral(
-              <div class="section" id="apModeSetup">
-                <h2>WiFi Setup</h2>
-                <form action="/setup_wifi" method="post" style="display: flex; flex-direction: column; gap: 10px;">
-                  <label for="ssid" style="font-weight: bold;">SSID:</label>
-                  <input type="text" id="ssid" name="ssid" value=")rawliteral" + savedSsid + R"rawliteral(" required style="padding: 8px; border-radius: 5px; border: 1px solid #ccc;">
-                  <label for="password" style="font-weight: bold;">Password:</label>
-                  <input type="password" id="password" name="password" value=")rawliteral" + savedPassword + R"rawliteral(" required style="padding: 8px; border-radius: 5px; border: 1px solid #ccc;">
-                  <label for="wfweb_url" style="font-weight: bold;">wfview API URL:</label>
-                  <input type="text" id="wfweb_url" name="wfweb_url" value=")rawliteral" + savedWfwebUrl + R"rawliteral(" required style="padding: 8px; border-radius: 5px; border: 1px solid #ccc;">
-                  <button type="submit" class="btn save-button" style="align-self: flex-start;">Connect</button>
-                </form>
-              </div>
-            )rawliteral");
-            htmlContent.replace("{{DISCONNECT_LINK}}", ""); // Remove disconnect link in AP mode
-        } else {
-            htmlContent.replace("{{AP_MODE_SETUP}}", "");
-            htmlContent.replace("{{DISCONNECT_LINK}}", R"rawliteral(
-              <a href="javascript:disconnectWifi()">Disconnect WiFi</a>
-            )rawliteral");
-        }
-    }
-    pos = htmlContent.indexOf("{{EMULATOR_WARNING}}");
-    #ifdef EMULATOR
-    if (pos != -1) {
-        htmlContent.replace("{{EMULATOR_WARNING}}", R"rawliteral(
-          <div class="emulator-warning">
-            WARNING: EMULATOR mode is enabled. DO NOT USE.
-          </div>
-        )rawliteral");
-    }
-    #else
-    if (pos != -1) {
-        htmlContent.replace("{{EMULATOR_WARNING}}", "");
-    }
-    #endif
-
-    // Replace {{ENDSTOP_KEY}} with the actual endstop value
-    String currentEndstop = preferences.getString(ENDSTOP_KEY, "");
-    htmlContent.replace("{{ENDSTOP_KEY}}", currentEndstop);
-
-    return htmlContent;
-}
-
+// The page is static and pre-compressed at build time; everything dynamic
+// (version, AP mode, saved SSID, ...) comes from /api/v1/info and friends.
 void sendHtml() {
-  server.send(200, "text/html", getHtmlContent());
+  server.sendHeader("Content-Encoding", "gzip");
+  server.sendHeader("Cache-Control", "no-cache");
+  server.send_P(200, "text/html", (const char*)WEB_PAGE_GZ, WEB_PAGE_GZ_LEN);
 }
 
 void handleAdjustCommand() {
+  if (refuseWhileTuning()) return;
+  cancelPendingTune();  // a manual move supersedes a pending tune
   String command = server.pathArg(0);
 
   if (command == "set") {
@@ -99,6 +55,7 @@ void handleAdjustCommand() {
 }
 
 void handleDeleteCommand() {
+  if (refuseWhileTuning()) return;
   u_int16_t index = server.pathArg(0).toInt();
   if (index < memoryArraySize) {
     #ifdef DEBUG
@@ -115,6 +72,7 @@ void handleDeleteCommand() {
 
 
 void handleSaveCommand() {
+  if (refuseWhileTuning()) return;
   u_int32_t khz = server.pathArg(0).toInt();
   u_int16_t steps = server.pathArg(1).toInt();
   #ifdef DEBUG
@@ -167,11 +125,15 @@ void handleStatusCommand() {
   json += positionUnsure ? "true" : "false";
   json += ",\"moving\":";
   json += stepper.isRunning() ? "true" : "false";
+  json += ",\"tuning\":";
+  json += tuneBusy() ? "true" : "false";
   json += "}";
   server.send(200, "application/json", json);
 }
 
 void handleStepCommand() {
+  if (refuseWhileTuning()) return;
+  cancelPendingTune();  // a manual move supersedes a pending tune
   String command = server.pathArg(0);
   int step = server.pathArg(1).toInt();
   #ifdef DEBUG
@@ -201,6 +163,7 @@ void handleStepCommand() {
 }
 
 void handleMemoryAutoCommand() {
+  if (refuseWhileTuning()) return;
   bool command = server.pathArg(0) == "true";
   setAutoMemorySelection(command);
   String json = "{\"status\":\"OK\",\"automaticMemorySelection\":";
@@ -210,6 +173,7 @@ void handleMemoryAutoCommand() {
 }
 
 void handleRigctldControlCommand() {
+  if (refuseWhileTuning()) return;
   String command = server.pathArg(0);
   if (command == "true") {
     setWfwebActive(true);
@@ -225,19 +189,20 @@ void handleRigctldControlCommand() {
 }
 
 void handleTuningCommand() {
+  if (refuseWhileTuning()) return;
   if (!wfwebActive) {
     server.send(400, "application/json", "{\"status\":\"ERROR\",\"description\":\"RIG control not active\"}");
     return;
   }
+  // /tune/ tunes, /tune/swr only measures.  The job runs in the background:
+  // poll /api/v1/tune/last for its state and result.
   bool measureOnly = server.pathArg(0) == "swr";
-  float SWR = findMinimumSWRByWfweb(measureOnly);
-  String json = "{\"status\":\"OK\",\"SWR\":";
-  json += String(SWR, 1);
-  json += "}";
-  server.send(200, "application/json", json);
+  requestTune(measureOnly, true, true, 0);
+  server.send(202, "application/json", "{\"status\":\"started\"}");
 }
 
 void handleDisconnectWifi() {
+  if (refuseWhileTuning()) return;
   preferences.putBool("connect_to_wifi", false);
   server.send(200, "text/html", "<html><body><h1>WiFi Disconnected</h1><p>The controller will restart now.</p></body></html>");
   delay(2000);
@@ -245,6 +210,7 @@ void handleDisconnectWifi() {
 }
 
 void handleSetupWifi() {
+  if (refuseWhileTuning()) return;
   if (server.method() == HTTP_POST) {
     String newSsid = server.arg("ssid");
     String newPassword = server.arg("password");
@@ -258,6 +224,10 @@ void handleSetupWifi() {
     Serial.println(newWfwebUrl);
     #endif
 
+    if (newPassword.isEmpty()) {
+      // The page no longer embeds the saved password: blank keeps it.
+      newPassword = preferences.getString(PASSWORD_KEY, "");
+    }
     if (newSsid.isEmpty() || newPassword.isEmpty()) {
       server.send(400, "text/plain", "SSID and Password cannot be empty");
       return;
@@ -270,7 +240,6 @@ void handleSetupWifi() {
 
     String html = "<html><body><h1>WiFi Settings Saved</h1>";
     html += "<p>SSID: " + newSsid + "</p>";
-    html += "<p>Password: " + newPassword + "</p>";
     html += "<p>wfview API URL: " + newWfwebUrl + "</p>";
     html += "<p>The controller will restart now.</p>";
     html += "</body></html>";
@@ -283,6 +252,7 @@ void handleSetupWifi() {
 }
 
 void handleUpdateendstop() {
+  if (refuseWhileTuning()) return;
   if (server.method() == HTTP_POST) {
     String newendstop = server.arg("endstop");
     if (newendstop.isEmpty() || !newendstop.toInt()) {
@@ -311,6 +281,8 @@ void handleGetEndstop() {
 }
 
 void handleSetPosition() {
+  if (refuseWhileTuning()) return;
+  cancelPendingTune();  // a manual move supersedes a pending tune
   if (server.method() == HTTP_POST) {
     if (stepper.isRunning()) {
       server.send(409, "text/plain", "Motor is moving");
@@ -353,6 +325,7 @@ void handleApiGetStatus() {
     json += ",\"automaticMemorySelection\":" + String(automaticMemorySelection ? "true" : "false");
     json += ",\"positionUnsure\":"   + String(positionUnsure ? "true" : "false");
     json += ",\"moving\":"           + String(stepper.isRunning() ? "true" : "false");
+    json += ",\"tuning\":"           + String(tuneBusy() ? "true" : "false");
     json += ",\"targetSteps\":"      + String(stepper.targetPosition());
     json += "}";
     apiJson(200, json);
@@ -376,6 +349,7 @@ void handleApiGetMemories() {
 // POST /api/v1/memories  — add or update a single memory
 // Body: {"khz":14200,"steps":15000}
 void handleApiSaveMemory() {
+  if (refuseWhileTuning()) return;
     String body = server.arg("plain");
     float khz   = extractJsonFloat(body, "khz");
     float steps = extractJsonFloat(body, "steps");
@@ -390,6 +364,7 @@ void handleApiSaveMemory() {
 // PUT /api/v1/memories  — replace ALL memories (bulk import)
 // Body: [{"khz":14200,"steps":15000},...]
 void handleApiImportMemories() {
+  if (refuseWhileTuning()) return;
     String body = server.arg("plain");
     if (body.isEmpty()) {
         apiJson(400, "{\"error\":\"Empty body\"}");
@@ -443,6 +418,7 @@ void handleApiGetMemory() {
 // PUT /api/v1/memories/{index}  — update a single memory in-place
 // Body: {"khz":14200,"steps":15000}
 void handleApiUpdateMemory() {
+  if (refuseWhileTuning()) return;
     int index = server.pathArg(0).toInt();
     if (index < 0 || (size_t)index >= memoryArraySize) {
         apiJson(404, "{\"error\":\"Memory not found\"}");
@@ -463,6 +439,7 @@ void handleApiUpdateMemory() {
 
 // DELETE /api/v1/memories/{index}
 void handleApiDeleteMemory() {
+  if (refuseWhileTuning()) return;
     int index = server.pathArg(0).toInt();
     if (index < 0 || (size_t)index >= memoryArraySize) {
         apiJson(404, "{\"error\":\"Memory not found\"}");
@@ -475,6 +452,7 @@ void handleApiDeleteMemory() {
 
 // POST /api/v1/memories/{index}/select  — move motor to memory position
 void handleApiSelectMemory() {
+  if (refuseWhileTuning()) return;
     int index = server.pathArg(0).toInt();
     if (index < 0 || (size_t)index >= memoryArraySize) {
         apiJson(404, "{\"error\":\"Memory not found\"}");
@@ -495,13 +473,15 @@ void handleApiGetSettings() {
     json += ",\"wfwebUrl\":\""           + wfweb_base_url + "\"";
     json += ",\"wfwebActive\":"          + String(wfwebActive ? "true" : "false");
     json += ",\"automaticMemorySelection\":" + String(automaticMemorySelection ? "true" : "false");
+    json += ",\"tuneOnSelect\":" + String(tuneOnSelect ? "true" : "false");
     json += "}";
     apiJson(200, json);
 }
 
 // PUT /api/v1/settings  — update one or more settings
-// Body: {"endstopSteps":22000,"wfwebUrl":"...","wfwebActive":true,"automaticMemorySelection":false}
+// Body: {"endstopSteps":22000,"wfwebUrl":"...","wfwebActive":true,"automaticMemorySelection":false,"tuneOnSelect":true}
 void handleApiUpdateSettings() {
+  if (refuseWhileTuning()) return;
     String body = server.arg("plain");
     if (body.isEmpty()) {
         apiJson(400, "{\"error\":\"Empty body\"}");
@@ -521,11 +501,17 @@ void handleApiUpdateSettings() {
         setWfwebActive(extractJsonBool(body, "wfwebActive"));
     if (body.indexOf("\"automaticMemorySelection\"") >= 0)
         setAutoMemorySelection(extractJsonBool(body, "automaticMemorySelection"));
+    if (body.indexOf("\"tuneOnSelect\"") >= 0) {
+        tuneOnSelect = extractJsonBool(body, "tuneOnSelect");
+        preferences.putBool(TUNE_ON_SELECT_KEY, tuneOnSelect);
+    }
     apiJson(200, "{\"status\":\"OK\"}");
 }
 
 // POST /api/v1/step/{direction}/{n}  — jog motor
 void handleApiStep() {
+  if (refuseWhileTuning()) return;
+  cancelPendingTune();  // a manual move supersedes a pending tune
     String direction = server.pathArg(0);
     int    n         = server.pathArg(1).toInt();
     if (n <= 0) {
@@ -563,6 +549,7 @@ void handleApiGetMotion() {
 // Body: {"maxSpeed":1000,"acceleration":300}  (either field optional)
 // Refused while the motor is moving.
 void handleApiSetMotion() {
+  if (refuseWhileTuning()) return;
     if (stepper.isRunning()) {
         apiJson(409, "{\"error\":\"Motor is moving\"}");
         return;
@@ -590,36 +577,56 @@ void handleApiSetMotion() {
     apiJson(200, motionJson());
 }
 
-// POST /api/v1/tune
+// POST /api/v1/tune  — start a tune in the background (202).  Poll
+// GET /api/v1/tune/last for state ("pending", "running", "idle"), outcome
+// and SWR.  Query parameters for testing: save=0 keeps the memories
+// untouched, preposition=0 tunes from the current position.
 void handleApiTune() {
+    if (refuseWhileTuning()) return;
     if (!wfwebActive) {
         apiJson(400, "{\"error\":\"Radio control not active\"}");
         return;
     }
-    // Optional query parameters for testing: save=0 keeps the memories
-    // untouched, preposition=0 tunes from the current position.
     bool save = server.arg("save") != "0";
     bool preposition = server.arg("preposition") != "0";
-    float SWR = findMinimumSWRByWfweb(false, save, preposition);
-    if (SWR < 0) {
-        apiJson(502, "{\"error\":\"No RF power while keyed (radio not transmitting?)\"}");
-        return;
-    }
-    String json = "{\"status\":\"OK\"";
-    json += ",\"SWR\":"          + String(SWR, 2);
-    json += ",\"currentSteps\":" + String(stepper.currentPosition());
+    requestTune(false, save, preposition, 0);
+    apiJson(202, "{\"status\":\"started\"}");
+}
+
+// POST /api/v1/tune/abort  — stop a running tune (or cancel a pending one)
+void handleApiTuneAbort() {
+    if (abortTune()) apiJson(200, "{\"status\":\"OK\"}");
+    else apiJson(409, "{\"error\":\"no tune in progress\"}");
+}
+
+// GET /api/v1/info  — static facts for the page
+void handleApiInfo() {
+    bool ap = WiFi.getMode() & WIFI_MODE_AP;
+    String json = "{\"version\":\"" + String(VERSION) + "\"";
+    json += ",\"apMode\":" + String(ap ? "true" : "false");
+    json += ",\"staConnected\":" + String(WiFi.status() == WL_CONNECTED ? "true" : "false");
+    json += ",\"ip\":\"" + (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString()) + "\"";
+    json += ",\"ssid\":\"" + preferences.getString(SSID_KEY, "") + "\"";
+    json += ",\"wfwebUrl\":\"" + wfweb_base_url + "\"";
+    #ifdef EMULATOR
+    json += ",\"emulator\":true";
+    #else
+    json += ",\"emulator\":false";
+    #endif
+    json += ",\"uptimeS\":" + String(millis() / 1000);
     json += "}";
     apiJson(200, json);
 }
 
-// POST /api/v1/swr
+// POST /api/v1/swr  — measure SWR at the current position (background, 202)
 void handleApiSwr() {
+    if (refuseWhileTuning()) return;
     if (!wfwebActive) {
         apiJson(400, "{\"error\":\"Radio control not active\"}");
         return;
     }
-    float SWR = findMinimumSWRByWfweb(true);
-    apiJson(200, "{\"status\":\"OK\",\"SWR\":" + String(SWR, 1) + "}");
+    requestTune(true, false, false, 0);
+    apiJson(202, "{\"status\":\"started\"}");
 }
 
 void setupWebServer() {
@@ -718,6 +725,7 @@ void setupWebServer() {
     setupAutomation(); // Ensure automation is initialized
 
     server.on(UriBraces("/select/{}"), []() {
+      if (refuseWhileTuning()) return;
       size_t index = server.pathArg(0).toInt();
       #ifdef DEBUG
       Serial.print("Selecting Memory #");
@@ -758,6 +766,8 @@ void setupWebServer() {
     server.on("/api/v1/motion",                             HTTP_PUT,    handleApiSetMotion);
     server.on("/api/v1/tune",                               HTTP_POST,   handleApiTune);
     server.on("/api/v1/tune/last",                          HTTP_GET,    []() { apiJson(200, lastTuneJson()); });
+    server.on("/api/v1/tune/abort",                         HTTP_POST,   handleApiTuneAbort);
+    server.on("/api/v1/info",                               HTTP_GET,    handleApiInfo);
     server.on("/api/v1/swr",                                HTTP_POST,   handleApiSwr);
 
     server.on("/", sendHtml);

@@ -71,6 +71,10 @@ private:
 
 extern LoopStepper stepper;
 
+// Called repeatedly while runToPosition() waits for a move to finish (set
+// during tune jobs to keep the web server answering).  nullptr = none.
+extern void (*stepper_wait_hook)();
+
 // Set at boot when the previous session ended with the motor energized.
 extern bool positionUnsure;
 
