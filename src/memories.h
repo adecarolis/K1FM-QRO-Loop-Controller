@@ -17,6 +17,7 @@
 #define MEMORY_MAX_SIZE 50
 #define AUTOMATIC_MEMORY_SELECTION_KEY "auto_mem"
 #define RIGCTLD_ACTIVE_KEY "rigctld_on"  // Kept for backward compatibility
+#define MOVING_KEY "moving"  // true while the motor is energized (unclean-shutdown detection)
 struct StepData {
     long steps;
     u_int32_t khz;
@@ -66,6 +67,9 @@ void debugPrintMemoryArray();
 void storeStructArray(const char* key, StepData* array, size_t length);
 
 void updatePosition();
+
+// Persist a stepper position and keep updatePosition()'s cache in sync.
+void savePosition(long steps);
 
 void storeMemories();
 

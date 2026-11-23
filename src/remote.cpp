@@ -7,6 +7,16 @@
 
 WebServer server(80);
 
+// WiFi credentials and intent, kept for background reconnection.
+static String wifiSsid;
+static String wifiPassword;
+static bool   wifiWanted = false;  // false = AP-only (never configured, or "disconnect" chosen)
+
+// How long the station must stay disconnected before we force a new attempt,
+// and the minimum spacing between attempts.  Each attempt scans channels,
+// which briefly disturbs the fallback access point, so keep this generous.
+static const unsigned long WIFI_RETRY_INTERVAL_MS = 30000;
+
 String getHtmlContent() {
     String htmlContent = htmlTemplate;
     int pos = htmlContent.indexOf("{{VERSION}}");
@@ -153,6 +163,8 @@ void handleStatusCommand() {
   json += wfwebActive ? "true" : "false";
   json += ",\"automaticMemorySelection\":";
   json += automaticMemorySelection ? "true" : "false";
+  json += ",\"positionUnsure\":";
+  json += positionUnsure ? "true" : "false";
   json += "}";
   server.send(200, "application/json", json);
 }
@@ -306,7 +318,9 @@ void handleSetPosition() {
     }
     stepper.setCurrentPosition(positionValue);
     stepper_programmed_steps = positionValue;
-    storeLong(STEPS_KEY, positionValue);
+    r.resetPosition(positionValue, false);
+    savePosition(positionValue);
+    positionUnsure = false;
     server.send(200, "text/plain", "Position updated successfully");
   } else {
     server.send(405, "text/plain", "Method Not Allowed");
@@ -331,6 +345,7 @@ void handleApiGetStatus() {
     json += ",\"endstopSteps\":"    + String(stepper_endstop_steps);
     json += ",\"wfwebActive\":"     + String(wfwebActive ? "true" : "false");
     json += ",\"automaticMemorySelection\":" + String(automaticMemorySelection ? "true" : "false");
+    json += ",\"positionUnsure\":"   + String(positionUnsure ? "true" : "false");
     json += "}";
     apiJson(200, json);
 }
@@ -550,6 +565,8 @@ void setupWebServer() {
     preferences.begin("wifi", false);
     String ssid = preferences.getString(SSID_KEY, "defaultSSID");
     String password = preferences.getString(PASSWORD_KEY, "defaultPassword");
+    wifiSsid = ssid;
+    wifiPassword = password;
 
     // Wokwi does not support Access Point mode.
     #ifdef EMULATOR
@@ -560,6 +577,8 @@ void setupWebServer() {
     #else
     bool connect_to_wifi = preferences.getBool("connect_to_wifi", false);
     #endif
+
+    wifiWanted = connect_to_wifi;
 
     if (connect_to_wifi) {
         #ifdef EMULATOR
@@ -586,9 +605,15 @@ void setupWebServer() {
         }
         if (WiFi.status() != WL_CONNECTED) {
             #ifdef DEBUG
-            Serial.println("WiFi Connection failed!");
+            Serial.println("WiFi Connection failed! Starting the setup access point; will keep retrying in the background.");
             #endif
-            preferences.putBool("connect_to_wifi", false); // Disable WiFi connection on failure
+            // Keep the saved network: a failed connection at boot is usually
+            // transient (router still booting after a power cut, weak signal).
+            // wifi_loop() retries every WIFI_RETRY_INTERVAL_MS and drops the
+            // access point once connected.  Built-in auto-reconnect is turned
+            // off meanwhile so it does not rescan continuously and keep
+            // disturbing the access point.
+            WiFi.setAutoReconnect(false);
         }
     }
 
@@ -680,9 +705,49 @@ void setupWebServer() {
     lcd.clear();
 }
 
+// Keep the station connected to the saved network.  Covers both a failed
+// connection at boot (fallback access point running) and a dropped
+// connection at runtime (router reboot) that auto-reconnect did not recover.
+static void wifi_loop() {
+  #ifndef EMULATOR
+  if (!wifiWanted) return;
+
+  static unsigned long disconnectedSince = 0;
+  static unsigned long lastAttempt = 0;
+  unsigned long now = millis();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    disconnectedSince = 0;
+    if (WiFi.getMode() & WIFI_MODE_AP) {
+      // Back on the network: retire the fallback access point.
+      WiFi.softAPdisconnect(true);
+      WiFi.setAutoReconnect(true);
+      #ifdef DEBUG
+      Serial.print("WiFi reconnected, IP address: ");
+      Serial.println(WiFi.localIP());
+      Serial.println("Setup access point stopped");
+      #endif
+    }
+    return;
+  }
+
+  if (disconnectedSince == 0) disconnectedSince = now;
+  if (now - disconnectedSince < WIFI_RETRY_INTERVAL_MS) return;
+  if (lastAttempt != 0 && now - lastAttempt < WIFI_RETRY_INTERVAL_MS) return;
+
+  lastAttempt = now;
+  #ifdef DEBUG
+  Serial.println("WiFi not connected, retrying " + wifiSsid);
+  #endif
+  WiFi.disconnect();
+  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+  #endif
+}
+
 void remote_loop() {
   if (millis() - last_stepper_keep_enabled > 500 && 
       stepper.distanceToGo() == 0) {
     server.handleClient();
+    wifi_loop();
   }
 }

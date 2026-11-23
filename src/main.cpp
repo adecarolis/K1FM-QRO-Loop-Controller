@@ -50,6 +50,7 @@ void setup() {
    currentFrequency = retrieveInt(KHZ_KEY, 0);
    automaticMemorySelection = retrieveBool(AUTOMATIC_MEMORY_SELECTION_KEY, false);
    wfwebActive = retrieveBool(RIGCTLD_ACTIVE_KEY, false);
+   positionUnsure = stepper_load_moving_flag();
 
    #ifdef DEBUG
    Serial.print("Initial stepper position: ");
@@ -100,7 +101,14 @@ void setup() {
    stepper.setCurrentPosition(initialPosition);
    #ifndef EMULATOR
    stepper_endstop_steps = retrieveInt(ENDSTOP_KEY, 0);
-   setWfwebActive(false);
+   // Restore radio control and automatic memory selection as they were
+   // saved (they used to be forced off at every boot).  This also brings the
+   // menu toggles in line with the actual state.
+   {
+      bool savedAutoMemory = automaticMemorySelection;
+      setWfwebActive(wfwebActive);
+      if (wfwebActive) setAutoMemorySelection(savedAutoMemory);
+   }
    #endif
    stepper.setMaxSpeed(2000.0);
    stepper.setAcceleration(500.0);
@@ -136,6 +144,14 @@ void setup() {
 
    // Webserver Init
    setupWebServer();
+
+   if (positionUnsure) {
+      // The previous session ended while the motor was energized (power
+      // loss or reset during or right after a move), so the saved position
+      // may not match the capacitor.
+      Serial.println("WARNING: previous session ended while the motor was energized; position unverified");
+      showMessage("POSITION UNSURE", "CHECK SWR/TUNE");
+   }
 
    printFrequency(currentFrequency);
    printSelectedMemory(currentMemoryIndex);

@@ -39,17 +39,25 @@ void storeLong(const char* key, long value) {
     preferences.putLong(key, value);
 }
 
-int lastSavedValue = -1;
+// Last value written to STEPS_KEY.  Every write must go through
+// savePosition() so this cache never disagrees with what is in flash.
+static long lastSavedValue = -1;
+
+void savePosition(long steps) {
+    #ifdef DEBUG
+        Serial.print("Saving stepper position: ");
+        Serial.println(steps);
+    #endif
+    storeLong(STEPS_KEY, steps);
+    lastSavedValue = steps;
+}
 
 void updatePosition() {
-    long value = r.getPosition();
+    // Save the motor's own position, not the rotary encoder's: the encoder
+    // count is clamped to its bounds and is not always in sync.
+    long value = stepper.currentPosition();
     if (value != lastSavedValue) {
-        #ifdef DEBUG
-            Serial.print("Saving stepper position: ");
-            Serial.println(value);
-        #endif
-        storeLong(STEPS_KEY, value);
-        lastSavedValue = value;
+        savePosition(value);
     }
 }
 

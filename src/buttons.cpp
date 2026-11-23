@@ -8,6 +8,7 @@ static uint32_t upButtonPressedTime = 0;
 u_int16_t adjustingUnset() {
   adjusting = false;
   stepper.setCurrentPosition(adjustPosition);
+  positionUnsure = false;  // the operator has just re-referenced the position
   r.resetPosition(adjustPosition);
   refreshTuningScreen();
   return adjustPosition;

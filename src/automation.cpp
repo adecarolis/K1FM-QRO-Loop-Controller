@@ -852,6 +852,7 @@ float findMinimumSWRByWfweb(bool measureOnly) {
     // or create a new one with a useless position.
     if (radioOk && !measureOnly && minSWR <= TUNE_TARGET_SWR) {
         upsertNearestMemory(bestPos, currentFrequency, TUNE_MEMORY_DELTA_KHZ);
+        positionUnsure = false;  // a good SWR dip confirms the position
     }
 
     // ── 6. Restore radio to original mode and power ───────────────────────────
