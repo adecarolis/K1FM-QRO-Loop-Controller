@@ -22,6 +22,9 @@ void rotate(ESPRotary& r) {
       #endif
       printEndstop();
    } else {
+      if (position == stepper.currentPosition() && !stepper.isRunning()) {
+         return;  // nothing to do (e.g. a spurious event on the first poll)
+      }
       stepper_keep_enabled();
       stepper.runToNewPosition(position);
       stepper_programmed_steps = stepper.currentPosition();

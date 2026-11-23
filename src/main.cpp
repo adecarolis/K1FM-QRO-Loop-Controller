@@ -15,7 +15,12 @@ Preferences preferences;
 
 void setup() {
 
+   // Start with the driver disabled (EN is active low): the motor is only
+   // energized when a move is commanded, and an idle powered motor causes
+   // receive interference.
+   digitalWrite(STEPPER_ENABLE_PIN, HIGH);
    pinMode(STEPPER_ENABLE_PIN, OUTPUT);
+   digitalWrite(STEPPER_ENABLE_PIN, HIGH);
 
    // Serial Monitor Init
    Serial.begin(SERIAL_SPEED);
@@ -98,7 +103,13 @@ void setup() {
    #endif
 
    // Stepper Init
+   stepper.begin(STEPPER_STEP_PIN, STEPPER_DIR_PIN);
    stepper.setCurrentPosition(initialPosition);
+   // Relative moves (buttons, /step) are computed from the programmed
+   // position, so it must start equal to the real position.  This used to
+   // happen as a side effect of the boot-time enable/disable cycle; without
+   // it, "+200" after boot meant "go to 200".
+   stepper_programmed_steps = initialPosition;
    #ifndef EMULATOR
    stepper_endstop_steps = retrieveInt(ENDSTOP_KEY, 0);
    // Restore radio control and automatic memory selection as they were
@@ -110,9 +121,7 @@ void setup() {
       if (wfwebActive) setAutoMemorySelection(savedAutoMemory);
    }
    #endif
-   stepper.setMaxSpeed(2000.0);
-   stepper.setAcceleration(500.0);
-   stepper.setSpeed(2000.0);
+   stepper_set_motion(STEPPER_DEFAULT_MAX_SPEED, STEPPER_DEFAULT_ACCELERATION);
 
    // This is an anomaly where the current position is
    // higher than the endstop.
@@ -153,6 +162,10 @@ void setup() {
       showMessage("POSITION UNSURE", "CHECK SWR/TUNE");
    }
 
+   // Draw the whole tuning screen (this used to happen as a side effect of
+   // the boot-time motor disable cycle, which no longer exists).
+   printStepperPosition();
+   printCapacity();
    printFrequency(currentFrequency);
    printSelectedMemory(currentMemoryIndex);
 }

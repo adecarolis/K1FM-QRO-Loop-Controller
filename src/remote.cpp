@@ -165,6 +165,8 @@ void handleStatusCommand() {
   json += automaticMemorySelection ? "true" : "false";
   json += ",\"positionUnsure\":";
   json += positionUnsure ? "true" : "false";
+  json += ",\"moving\":";
+  json += stepper.isRunning() ? "true" : "false";
   json += "}";
   server.send(200, "application/json", json);
 }
@@ -310,6 +312,10 @@ void handleGetEndstop() {
 
 void handleSetPosition() {
   if (server.method() == HTTP_POST) {
+    if (stepper.isRunning()) {
+      server.send(409, "text/plain", "Motor is moving");
+      return;
+    }
     String newPosition = server.arg("position");
     int positionValue = newPosition.toInt();
     if (newPosition.isEmpty() || positionValue < 0 || (stepper_endstop_steps > 0 && positionValue > stepper_endstop_steps)) {
@@ -346,6 +352,8 @@ void handleApiGetStatus() {
     json += ",\"wfwebActive\":"     + String(wfwebActive ? "true" : "false");
     json += ",\"automaticMemorySelection\":" + String(automaticMemorySelection ? "true" : "false");
     json += ",\"positionUnsure\":"   + String(positionUnsure ? "true" : "false");
+    json += ",\"moving\":"           + String(stepper.isRunning() ? "true" : "false");
+    json += ",\"targetSteps\":"      + String(stepper.targetPosition());
     json += "}";
     apiJson(200, json);
 }
@@ -537,6 +545,51 @@ void handleApiStep() {
     apiJson(200, "{\"status\":\"OK\",\"currentSteps\":" + String(stepper_programmed_steps) + "}");
 }
 
+// GET /api/v1/motion  — current motion profile
+static String motionJson() {
+    String json = "{\"maxSpeed\":"     + String(motionMaxSpeed, 0);
+    json += ",\"acceleration\":"        + String(motionAcceleration, 0);
+    json += ",\"defaults\":{\"maxSpeed\":" + String(STEPPER_DEFAULT_MAX_SPEED, 0);
+    json += ",\"acceleration\":"        + String(STEPPER_DEFAULT_ACCELERATION, 0) + "}";
+    json += ",\"persisted\":false}";
+    return json;
+}
+
+void handleApiGetMotion() {
+    apiJson(200, motionJson());
+}
+
+// PUT /api/v1/motion  — change the motion profile until the next reboot
+// Body: {"maxSpeed":1000,"acceleration":300}  (either field optional)
+// Refused while the motor is moving.
+void handleApiSetMotion() {
+    if (stepper.isRunning()) {
+        apiJson(409, "{\"error\":\"Motor is moving\"}");
+        return;
+    }
+    String body = server.arg("plain");
+    bool hasSpeed = body.indexOf("\"maxSpeed\"") >= 0;
+    bool hasAccel = body.indexOf("\"acceleration\"") >= 0;
+    if (!hasSpeed && !hasAccel) {
+        // Also catches a form-encoded body, which WebServer does not expose
+        // as "plain": send Content-Type: application/json.
+        apiJson(400, "{\"error\":\"JSON body with maxSpeed and/or acceleration required\"}");
+        return;
+    }
+    float speed = motionMaxSpeed, accel = motionAcceleration;
+    if (hasSpeed) speed = extractJsonFloat(body, "maxSpeed");
+    if (hasAccel) accel = extractJsonFloat(body, "acceleration");
+    if (speed < STEPPER_MIN_SPEED || speed > STEPPER_MAX_SPEED ||
+        accel < STEPPER_MIN_ACCEL || accel > STEPPER_MAX_ACCEL) {
+        apiJson(400, "{\"error\":\"maxSpeed must be " + String(STEPPER_MIN_SPEED, 0) + "-"
+                + String(STEPPER_MAX_SPEED, 0) + ", acceleration " + String(STEPPER_MIN_ACCEL, 0)
+                + "-" + String(STEPPER_MAX_ACCEL, 0) + "\"}");
+        return;
+    }
+    stepper_set_motion(speed, accel);
+    apiJson(200, motionJson());
+}
+
 // POST /api/v1/tune
 void handleApiTune() {
     if (!wfwebActive) {
@@ -693,6 +746,8 @@ void setupWebServer() {
     server.on("/api/v1/settings",                           HTTP_GET,    handleApiGetSettings);
     server.on("/api/v1/settings",                           HTTP_PUT,    handleApiUpdateSettings);
     server.on(UriBraces("/api/v1/step/{}/{}"),              HTTP_POST,   handleApiStep);
+    server.on("/api/v1/motion",                             HTTP_GET,    handleApiGetMotion);
+    server.on("/api/v1/motion",                             HTTP_PUT,    handleApiSetMotion);
     server.on("/api/v1/tune",                               HTTP_POST,   handleApiTune);
     server.on("/api/v1/swr",                                HTTP_POST,   handleApiSwr);
 
@@ -745,9 +800,9 @@ static void wifi_loop() {
 }
 
 void remote_loop() {
-  if (millis() - last_stepper_keep_enabled > 500 && 
-      stepper.distanceToGo() == 0) {
-    server.handleClient();
-    wifi_loop();
-  }
+  // Steps are generated in hardware, so requests can be served while the
+  // motor moves (AccelStepper needed the loop to itself during a move,
+  // which made clients time out on long moves).
+  server.handleClient();
+  wifi_loop();
 }
