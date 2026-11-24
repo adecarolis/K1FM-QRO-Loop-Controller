@@ -411,26 +411,6 @@ bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps) {
         memoryArraySize++;
     }
 
-    // Remove any other entries that share the same motor position as the one
-    // we just saved.  Two memories at the same step count are physically
-    // redundant — the antenna resonates identically at both frequencies.
-    size_t i = 0;
-    while (i < memoryArraySize) {
-        if (memoryArray[i].khz != khz && memoryArray[i].steps == steps) {
-            #ifdef DEBUG
-            Serial.println("[tune] removing duplicate position memory "
-                         + String(memoryArray[i].khz) + " kHz steps=" + String(steps));
-            #endif
-            for (size_t j = i; j < memoryArraySize - 1; j++) {
-                memoryArray[j] = memoryArray[j + 1];
-            }
-            memoryArray[memoryArraySize - 1] = {0, 0};
-            memoryArraySize--;
-        } else {
-            i++;
-        }
-    }
-
     // Sort by frequency and point the current memory at the saved entry
     std::sort(memoryArray, memoryArray + memoryArraySize,
               [](const StepData& a, const StepData& b) {

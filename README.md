@@ -14,7 +14,7 @@ This controller enables the construction of a relatively inexpensive **Magnetic 
   - LCD Display + Pushbuttons / Rotary Encoder
 - **Memory management:**
   - Up to 50 memory slots, automatically sorted by frequency
-  - Auto-save after successful tuning (stale memories replaced, duplicates removed)
+  - Auto-save after successful tuning (the memory at that frequency is updated or created; others are never touched)
   - Automatic memory selection by frequency
 - **Automation features (requires [wfview](https://wfview.org)):**
   - Automatic antenna tuning with adaptive hill-climb algorithm
@@ -98,7 +98,7 @@ The auto-tune function (`Tune` button or `POST /api/v1/tune`) uses a three-phase
 
 4. **Fine phase** (1-step probes) — lock in to the exact minimum.
 
-On success (SWR ≤ 1.2), the result is saved: the nearest memory within 50 kHz is replaced (stale memories are expected due to daily drift), or a new memory is created. Any other memory sharing the same motor position is removed as redundant. **Failed tunes are never saved.**
+On success (SWR ≤ 1.2), the result is saved at exactly the tuned frequency: the memory at that frequency is updated, or a new one is created. Memories at other frequencies are never replaced or removed. **Failed tunes are never saved.**
 
 ## REST API
 

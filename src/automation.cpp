@@ -1461,19 +1461,18 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         }
     }
     if (!measureOnly && alreadyTuned && save) {
-        // Nothing was measured beyond "good here": leave an existing memory
-        // alone, but create a missing one.
+        // No centre was measured, only that SWR is good here.  Create a
+        // missing memory; update an existing one only if it is off by more
+        // than half the dip width (SWR 1.4), so that a good, centred memory
+        // is not replaced by a spot near the edge of the flat bottom.
         int nearest = findNearestMemoryByFrequency(currentFrequency, 50);
-        bool samePosition = false;
-        for (size_t i = 0; i < memoryArraySize; i++) if (memoryArray[i].steps == bestPos) samePosition = true;
-        if (nearest >= 0 && memoryArray[nearest].khz == currentFrequency) {
-            report("memory exists, left as it is");
-        } else if (samePosition) {
-            // saveTunedMemory() removes other memories at the same position;
-            // never let a skipped tune do that.
-            report("another memory has this position, none added");
+        bool exists = nearest >= 0 && memoryArray[nearest].khz == currentFrequency;
+        long off = exists ? labs(memoryArray[nearest].steps - bestPos) : 0;
+        if (exists && off <= learnedHalfWindow(currentFrequency) / 3) {
+            report("memory still good (" + String(off) + " steps away), left as it is");
         } else if (saveTunedMemory(bestPos, currentFrequency, 0)) {
-            report("saved new memory " + String(currentFrequency) + " kHz");
+            report(exists ? "memory was " + String(off) + " steps off, updated"
+                          : "saved new memory " + String(currentFrequency) + " kHz");
         } else {
             report("memory full, result not saved");
         }

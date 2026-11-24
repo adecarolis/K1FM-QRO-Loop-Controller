@@ -96,7 +96,7 @@ long positionForFrequency(uint32_t khz, const char **why = nullptr);
 
 // After a successful tune, persist the result at exactly khz: update the
 // memory at that frequency (averaging when within averageWithinSteps of it)
-// or add a new one.  Other frequencies are never replaced.  Returns false if
+// or add a new one.  Other frequencies are never replaced or removed.  Returns false if
 // the memory bank is full.
 bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps);
 
