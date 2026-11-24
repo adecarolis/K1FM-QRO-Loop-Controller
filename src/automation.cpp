@@ -558,7 +558,9 @@ float getPowerByWfweb() {
 //   1. Move to the memory / interpolated position (always finishing from
 //      below).  Positioning is only good to a few steps: the drive has a
 //      history-dependent offset of up to ~8 steps (measured 2026-11-23).
-//   2. Key one low-power carrier on the operating frequency.
+//   2. Key one low-power carrier on the operating frequency and read SWR
+//      before moving: at or below TUNE_SKIP_SWR the antenna is already
+//      tuned and the tune ends there (about a second of carrier).
 //   3. Sweep up through a window of ±TUNE_SWEEP_HALF_WINDOW steps at
 //      TUNE_SWEEP_SPEED while sampling SWR, then sweep back down.
 //   4. Fit a line to each flank of the dip.  The IC-7300 SWR meter reads a
@@ -611,6 +613,7 @@ static const unsigned long TUNE_MAX_CARRIER_MS  = 20000; // hard cap per tune
 static const int      TUNE_MAX_SWEEPS         = 4;
 static const float    TUNE_MIN_POWER          = 0.5f;    // power meter reading that proves RF is present
 static const float    TUNE_TARGET_SWR         = 1.2f;    // save the result only at or below this
+static const float    TUNE_SKIP_SWR           = 1.1f;    // already this good at the start: no sweep
 static const float    TUNE_CROSSING_ABOVE_MIN = 0.4f;    // flank crossing level above the lowest SWR
 static const float    TUNE_MAX_DIP_SWR        = 2.0f;    // a "dip" whose bottom reads higher is not the dip
 static const float    TUNE_DESCENT_SPEEDUP    = 2.0f;    // descent sweeps run at twice the measuring speed
@@ -1084,6 +1087,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     float result = -1;
     long  bestPos = stepper.currentPosition();
     bool  found = false;
+    bool  alreadyTuned = false;   // SWR was already at the bottom of the dip
     float dipWidth = -1;   // measured dip width at the crossing level, for learning
 
     if (measureOnly) {
@@ -1103,7 +1107,34 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         long  measureW = learnedHalfWindow(currentFrequency);  // window that fits the dip
         long  W = measureW;                                    // window of the next pair
 
-        for (int attempt = 0; attempt < TUNE_MAX_SWEEPS && !found; attempt++) {
+        // Already tuned?  Read SWR where the motor is before sweeping.  The
+        // IC-7300 reads a flat 1.00 across the bottom of the dip (~+/-15
+        // steps on 160 m), so a sweep could not improve a reading this low;
+        // the memory (or interpolation) is left as it is.
+        {
+            float swr, power, r[3];
+            int n = 0, noPowerReads = 0;
+            for (int i = 0; i < 6 && n < 3; i++) {
+                if (readMeters(swr, power)) {
+                    if (power >= TUNE_MIN_POWER) r[n++] = swr; else noPowerReads++;
+                }
+                tuneDelay(60);
+            }
+            if (n == 0 && noPowerReads > 0) {
+                noRf = true;
+            } else if (n > 0) {
+                float swr0 = (n == 3) ? max(min(r[0], r[1]), min(max(r[0], r[1]), r[2])) : r[0];
+                report("SWR at the start " + String(swr0, 2));
+                if (n == 3 && swr0 <= TUNE_SKIP_SWR) {
+                    alreadyTuned = found = true;
+                    result = swr0;
+                    bestPos = startPos;
+                    report("already tuned, sweep skipped");
+                }
+            }
+        }
+
+        for (int attempt = 0; attempt < TUNE_MAX_SWEEPS && !found && !noRf; attempt++) {
             long lo = constrain(centre0 - W, 0L, (long)stepper_endstop_steps);
             long hi = constrain(centre0 + W, 0L, (long)stepper_endstop_steps);
             tuneMoveToPosition(lo);
@@ -1272,7 +1303,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         }
 
         // ── 5. Go to the centre (from below) and confirm while still keyed ────
-        if (found && millis() < deadline && !tuneAbortRequested) {
+        if (found && !alreadyTuned && millis() < deadline && !tuneAbortRequested) {
             bestPos = constrain(bestPos, 0L, (long)stepper_endstop_steps);
             tuneMoveFromBelow(bestPos);
             tuneDelay(TUNE_KEYUP_SETTLE_MS);
@@ -1325,7 +1356,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     }
 
     // ── 7. Persist (only a confirmed good result) ─────────────────────────────
-    if (!measureOnly && found && save && result > 0 && result <= TUNE_TARGET_SWR) {
+    if (!measureOnly && found && !alreadyTuned && save && result > 0 && result <= TUNE_TARGET_SWR) {
         if (dipWidth > 0) learnHalfWindow(currentFrequency, dipWidth);
         if (saveTunedMemory(bestPos, currentFrequency, TUNE_MEMORY_AVERAGE_WINDOW)) {
             report("saved " + String(currentFrequency) + " kHz");
@@ -1338,6 +1369,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     if (tuneAbortRequested)            tuneOutcome = "aborted";
     else if (measureOnly)              tuneOutcome = result > 0 ? "measured" : "no rf";
     else if (result == -1 && !found)   tuneOutcome = "no rf";
+    else if (alreadyTuned)             tuneOutcome = "already tuned";
     else if (found)                    tuneOutcome = "ok";
     else                               tuneOutcome = "not found";
 

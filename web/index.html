@@ -648,7 +648,11 @@ function renderTune() {
   const empty = !t || (!all.length && t.state === "idle");
   svg.style.display = empty ? "none" : ""; $("chartLegend").hidden = empty; $("chartEmpty").hidden = !empty;
   if (empty) {
-    st.innerHTML = t && t.outcome === "measured" && t.swr > 0 ? "Last measurement: SWR <b>" + t.swr.toFixed(2) + "</b>" + (t.khz ? " at <b>" + t.khz + "</b> kHz" : "") : "";
+    const at = t && t.khz ? " at <b>" + t.khz + "</b> kHz" : "";
+    st.innerHTML = !t || !(t.swr > 0) ? ""
+      : t.outcome === "measured" ? "Last measurement: SWR <b>" + t.swr.toFixed(2) + "</b>" + at
+      : t.outcome === "already tuned" ? "Already tuned: SWR <b>" + t.swr.toFixed(2) + "</b>" + at + ", no sweep needed"
+      : "";
     return;
   }
   let x0 = t.windowLo || Math.min(...all.map(p => p[0])), x1 = t.windowHi || Math.max(...all.map(p => p[0]));
@@ -698,7 +702,7 @@ function renderTune() {
   if (t.state === "pending") parts.push("Waiting for the motor and the radio…");
   else if (t.state === "running") parts.push(down.length ? "Sweeping down" : up.length ? "Sweeping up" : "Keying up");
   else {
-    const words = { ok: "Tuned", measured: "Measured", "not found": "No dip found", aborted: "Aborted", "no rf": "No RF output", "radio transmitting": "Radio was transmitting", "radio unreachable": "Radio unreachable" };
+    const words = { ok: "Tuned", "already tuned": "Already tuned", measured: "Measured", "not found": "No dip found", aborted: "Aborted", "no rf": "No RF output", "radio transmitting": "Radio was transmitting", "radio unreachable": "Radio unreachable" };
     parts.push(words[t.outcome] || t.outcome);
   }
   if (t.khz) parts.push("<b>" + t.khz + "</b> kHz");
