@@ -1,4 +1,5 @@
 .gitignore
+CLAUDE.md
 .pio
 .vscode
 .vscode/.browse.c_cpp.db*
