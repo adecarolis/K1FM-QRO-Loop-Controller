@@ -605,12 +605,15 @@ float getPowerByWfweb() {
 // Tuning the way an operator does it: one carrier, turn the capacitor
 // through the dip while watching SWR, then go back to the bottom.
 //
-//   1. Move to the memory / interpolated position (always finishing from
-//      below).  Positioning is only good to a few steps: the drive has a
-//      history-dependent offset of up to ~8 steps (measured 2026-11-23).
-//   2. Key one low-power carrier on the operating frequency and read SWR
-//      before moving: at or below TUNE_SKIP_SWR the antenna is already
-//      tuned and the tune ends there (about a second of carrier).
+//   1. Key one low-power carrier (only once the radio confirms frequency,
+//      mode and power) and read SWR where the motor is.  At or below
+//      TUNE_SKIP_SWR the antenna is already tuned and the tune ends there
+//      (about a second of carrier).
+//   2. If SWR says the motor is not near the dip, unkey, move to the memory /
+//      interpolated position (always finishing from below) and key again.
+//      On a flank of the dip the motor stays: measuring here beats a memory,
+//      which is only good to a few steps: the drive has a history-dependent
+//      offset of up to ~8 steps (measured on 80 m, 2026-11-23).
 //   3. Sweep up through a window of ±TUNE_SWEEP_HALF_WINDOW steps at
 //      TUNE_SWEEP_SPEED while sampling SWR, then sweep back down.
 //   4. Fit a line to each flank of the dip.  The IC-7300 SWR meter reads a
@@ -661,6 +664,7 @@ static const unsigned long TUNE_KEYUP_SETTLE_MS = 300;   // SWR valid ~200 ms af
 static const unsigned long TUNE_SAMPLE_INTERVAL_MS = 40;
 static const unsigned long TUNE_MAX_CARRIER_MS  = 20000; // hard cap per tune
 static const int      TUNE_MAX_SWEEPS         = 4;
+static const float    TUNE_MAX_POWER          = 15.0f;   // W: more than this means the tune power was not applied
 static const float    TUNE_MIN_POWER          = 0.5f;    // power meter reading that proves RF is present
 static const float    TUNE_TARGET_SWR         = 1.2f;    // save the result only at or below this
 static const float    TUNE_SKIP_SWR           = 1.1f;    // already this good at the start: no sweep
@@ -809,6 +813,27 @@ static bool pttOffVerified() {
         delay(200);
     }
     Serial.println("[tune] ERROR: could not confirm PTT off");
+    return false;
+}
+
+// Key only if the radio confirms it is on the expected frequency, in the tune
+// mode and at tune power: the operator's own setting may be 100 W, and the
+// antenna may be far off resonance.  The settings take a moment to apply.
+static bool readyToKey() {
+    String why = "radio unreachable";
+    for (int i = 0; i < 10; i++) {
+        if (tuneAbortRequested) return false;
+        tuneDelay(150);
+        String payload;
+        if (httpGet(wfweb_base_url + "/status", payload, 1500) != 200) continue;
+        uint32_t khz = (uint32_t)(extractJsonFloat(payload, "frequency") / 1000.0f + 0.5f);
+        float power = extractJsonFloat(payload, "rfPower");
+        why = extractJsonString(payload, "mode") + " " + String(khz) + " kHz power " + String(power, 0);
+        if (khz != tuneKhz || extractJsonBool(payload, "transmitting")) break;
+        if (extractJsonString(payload, "mode") == TUNE_MODE && power >= 0 &&
+            power <= lroundf(TUNE_POWER * 255.0f) + 1) return true;
+    }
+    report("not keying, radio reports " + why);
     return false;
 }
 
@@ -1017,7 +1042,7 @@ static int fallingDirection(const SweepSample *raw, int n) {
 }
 
 // One SWR reading on a single short carrier at the current position.
-static float measureSwrOnce() {
+static float measureSwrOnce(bool &unkeyed) {
     float swr = -1, power = 0;
     setTransmitByWfweb(true);
     unsigned long deadline = millis() + 3000;
@@ -1027,7 +1052,7 @@ static float measureSwrOnce() {
         if (readMeters(swr, power) && power >= TUNE_MIN_POWER) best[n++] = swr;
         tuneDelay(60);
     }
-    pttOffVerified();
+    unkeyed = pttOffVerified();
     if (n == 0) return -1;
     // median of up to three
     if (n == 3) {
@@ -1039,7 +1064,8 @@ static float measureSwrOnce() {
 
 // Kept for API compatibility: one carrier, one SWR reading.
 float transmitAndReturnSWRByWfweb() {
-    return measureSwrOnce();
+    bool unkeyed;
+    return measureSwrOnce(unkeyed);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1108,19 +1134,12 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
 
     tuneKhz = currentFrequency;
 
-    // ── 2. Pre-position ───────────────────────────────────────────────────────
-    if (!measureOnly && preposition) {
-        const char *why;
-        long start = positionForFrequency(currentFrequency, &why);
-        if (start >= 0) report("pre-position to " + String(start) + " (" + why + ")");
-        if (start >= 0) tuneMoveFromBelow(start);
-    }
-
     // ── 3. Low-power carrier settings ─────────────────────────────────────────
     setModeByWfweb(TUNE_MODE, TUNE_FILTER);
     setPowerByWfweb(TUNE_POWER);
-    tuneDelay(150);
 
+    bool  unkeyed = true;      // PTT-off confirmed
+    bool  notReady = false;    // radio did not confirm the tune settings
     float result = -1;
     long  bestPos = stepper.currentPosition();
     bool  found = false;
@@ -1128,7 +1147,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     float dipWidth = -1;   // measured dip width at the crossing level, for learning
 
     if (measureOnly) {
-        result = measureSwrOnce();
+        if (readyToKey()) result = measureSwrOnce(unkeyed); else notReady = true;
     } else {
         // ── 4. Keyed sweeps ───────────────────────────────────────────────────
         long  startPos = stepper.currentPosition();
@@ -1136,42 +1155,76 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         float bestSeen = 99;
         long  bestSeenPos = startPos;   // floor centre of the lowest sweep
         bool  noRf = false;
-        setTransmitByWfweb(true);
-        unsigned long keyTime = millis();
-        unsigned long deadline = keyTime + TUNE_MAX_CARRIER_MS;
-        tuneDelay(TUNE_KEYUP_SETTLE_MS);
+        unsigned long carrierBefore = 0, keyTime = 0, deadline = 0;
+        bool  keyed = false;
         unsigned long pairTime = 0;
         long  measureW = learnedHalfWindow(currentFrequency);  // window that fits the dip
         long  W = measureW;                                    // window of the next pair
 
-        // Already tuned?  Read SWR where the motor is before sweeping.  The
-        // IC-7300 reads a flat 1.00 across the bottom of the dip (~+/-15
-        // steps on 160 m), so a sweep could not improve a reading this low;
-        // the memory (or interpolation) is left as it is.
-        {
+        auto key = [&]() -> bool {
+            if (!readyToKey()) { notReady = true; return false; }
+            setTransmitByWfweb(true);
+            keyed = true;
+            keyTime = millis();
+            deadline = keyTime + TUNE_MAX_CARRIER_MS - carrierBefore;
+            tuneDelay(TUNE_KEYUP_SETTLE_MS);
+            return true;
+        };
+        auto unkey = [&]() {
+            if (!keyed) return;
+            unkeyed = pttOffVerified();
+            keyed = false;
+            carrierBefore += millis() - keyTime;
+        };
+        // SWR where the motor is.  The IC-7300 reads a flat 1.00 across the
+        // bottom of the dip (~+/-15 steps on 160 m), so a sweep could not
+        // improve a reading at or below TUNE_SKIP_SWR.
+        auto readHere = [&]() -> float {
             float swr, power, r[3];
             int n = 0, noPowerReads = 0;
             for (int i = 0; i < 6 && n < 3; i++) {
                 if (readMeters(swr, power)) {
+                    if (power > TUNE_MAX_POWER) {
+                        unkey();
+                        notReady = true;
+                        report("ERROR: " + String(power, 0) + " W while tuning, stopped");
+                        return -1;
+                    }
                     if (power >= TUNE_MIN_POWER) r[n++] = swr; else noPowerReads++;
                 }
                 tuneDelay(60);
             }
-            if (n == 0 && noPowerReads > 0) {
-                noRf = true;
-            } else if (n > 0) {
-                float swr0 = (n == 3) ? max(min(r[0], r[1]), min(max(r[0], r[1]), r[2])) : r[0];
-                report("SWR at the start " + String(swr0, 2));
-                if (n == 3 && swr0 <= TUNE_SKIP_SWR) {
-                    alreadyTuned = found = true;
-                    result = swr0;
-                    bestPos = startPos;
-                    report("already tuned, sweep skipped");
+            if (n == 0 && noPowerReads > 0) noRf = true;
+            if (n < 3) return -1;
+            float m = max(min(r[0], r[1]), min(max(r[0], r[1]), r[2]));
+            report("SWR " + String(m, 2) + " at " + String(stepper.currentPosition()));
+            if (m <= TUNE_SKIP_SWR) {
+                alreadyTuned = found = true;
+                result = m;
+                bestPos = stepper.currentPosition();
+                report("already tuned, sweep skipped");
+            }
+            return m;
+        };
+
+        if (key()) {
+            float swr0 = readHere();
+            const char *why;
+            long target = preposition ? positionForFrequency(currentFrequency, &why) : -1;
+            if (!found && !noRf && !notReady && !tuneAbortRequested && target >= 0 && target != startPos &&
+                (swr0 < 0 || swr0 >= TUNE_MAX_DIP_SWR)) {
+                // Not near the dip.  Move without a carrier: it may be a long way.
+                unkey();
+                if (unkeyed) {
+                    report("pre-position to " + String(target) + " (" + why + ")");
+                    tuneMoveFromBelow(target);
+                    startPos = centre0 = bestSeenPos = bestPos = target;
+                    if (!tuneAbortRequested && key()) readHere();
                 }
             }
         }
 
-        for (int attempt = 0; attempt < TUNE_MAX_SWEEPS && !found && !noRf; attempt++) {
+        for (int attempt = 0; attempt < TUNE_MAX_SWEEPS && keyed && !found && !noRf && !tuneAbortRequested; attempt++) {
             long lo = constrain(centre0 - W, 0L, (long)stepper_endstop_steps);
             long hi = constrain(centre0 + W, 0L, (long)stepper_endstop_steps);
             tuneMoveToPosition(lo);
@@ -1340,7 +1393,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         }
 
         // ── 5. Go to the centre (from below) and confirm while still keyed ────
-        if (found && !alreadyTuned && millis() < deadline && !tuneAbortRequested) {
+        if (found && keyed && !alreadyTuned && millis() < deadline && !tuneAbortRequested) {
             bestPos = constrain(bestPos, 0L, (long)stepper_endstop_steps);
             tuneMoveFromBelow(bestPos);
             tuneDelay(TUNE_KEYUP_SETTLE_MS);
@@ -1352,18 +1405,21 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
             if (n == 3)      result = max(min(r[0], r[1]), min(max(r[0], r[1]), r[2]));
             else if (n > 0)  result = r[0];
         }
-        pttOffVerified();
-        tuneCarrierMs = millis() - keyTime;
+        unkey();
+        tuneCarrierMs = carrierBefore;
         report("carrier time " + String(tuneCarrierMs) + " ms");
         if (tuneAbortRequested) {
             report("aborted by the operator");
-            found = false;
+            found = alreadyTuned = false;
             result = -1;
         } else if (noRf) {
             report("ERROR: no RF power while keyed (radio not transmitting?)");
             result = -1;
-            tuneMoveFromBelow(startPos);
+            if (stepper.currentPosition() != startPos) tuneMoveFromBelow(startPos);
             bestPos = startPos;
+        } else if (notReady || !unkeyed) {
+            found = alreadyTuned = false;
+            result = -1;
         } else if (result < 0) {
             // No centre (or no confirmation): never leave the motor where the
             // last sweep happened to end.  Go to the lowest SWR seen if it was
@@ -1379,7 +1435,10 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
 
     // ── 6. Restore radio (and check it took) ──────────────────────────────────
     int wantPower = (int)lroundf(savedPower * 255.0f);
-    for (int attempt = 0; attempt < 3; attempt++) {
+    // Never turn the power back up while the radio may still be keyed.
+    if (!unkeyed) unkeyed = pttOffVerified();
+    if (!unkeyed) report("ERROR: PTT off not confirmed, radio left at tune power");
+    for (int attempt = 0; attempt < 3 && unkeyed; attempt++) {
         setModeByWfweb(savedMode, savedFilter);
         setPowerByWfweb(savedPower);
         tuneDelay(250);
@@ -1400,12 +1459,34 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         } else {
             report("memory full, result not saved");
         }
+    }
+    if (!measureOnly && alreadyTuned && save) {
+        // Nothing was measured beyond "good here": leave an existing memory
+        // alone, but create a missing one.
+        int nearest = findNearestMemoryByFrequency(currentFrequency, 50);
+        bool samePosition = false;
+        for (size_t i = 0; i < memoryArraySize; i++) if (memoryArray[i].steps == bestPos) samePosition = true;
+        if (nearest >= 0 && memoryArray[nearest].khz == currentFrequency) {
+            report("memory exists, left as it is");
+        } else if (samePosition) {
+            // saveTunedMemory() removes other memories at the same position;
+            // never let a skipped tune do that.
+            report("another memory has this position, none added");
+        } else if (saveTunedMemory(bestPos, currentFrequency, 0)) {
+            report("saved new memory " + String(currentFrequency) + " kHz");
+        } else {
+            report("memory full, result not saved");
+        }
+    }
+    if (!measureOnly && found && result > 0 && result <= TUNE_TARGET_SWR) {
         positionUnsure = false;  // a confirmed SWR dip confirms the position
     }
 
     if (!measureOnly)                  motorPositionedFor(found ? currentFrequency : 0);
 
-    if (tuneAbortRequested)            tuneOutcome = "aborted";
+    if (!unkeyed)                      tuneOutcome = "check radio: ptt";
+    else if (tuneAbortRequested)       tuneOutcome = "aborted";
+    else if (notReady)                 tuneOutcome = "radio not ready";
     else if (measureOnly)              tuneOutcome = result > 0 ? "measured" : "no rf";
     else if (result == -1 && !found)   tuneOutcome = "no rf";
     else if (alreadyTuned)             tuneOutcome = "already tuned";

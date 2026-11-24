@@ -856,7 +856,7 @@ function renderTune() {
   if (t.state === "pending") parts.push("Waiting for the motor and the radio…");
   else if (t.state === "running") parts.push(down.length ? "Sweeping down" : up.length ? "Sweeping up" : "Keying up");
   else {
-    const words = { ok: "Tuned", "already tuned": "Already tuned", measured: "Measured", "not found": "No dip found", aborted: "Aborted", "no rf": "No RF output", "radio transmitting": "Radio was transmitting", "radio unreachable": "Radio unreachable" };
+    const words = { ok: "Tuned", "already tuned": "Already tuned", measured: "Measured", "not found": "No dip found", aborted: "Aborted", "no rf": "No RF output", "radio not ready": "Radio did not accept the tune settings, nothing sent", "check radio: ptt": "CHECK RADIO: transmit off not confirmed", "radio transmitting": "Radio was transmitting", "radio unreachable": "Radio unreachable" };
     parts.push(words[t.outcome] || t.outcome);
   }
   if (t.khz) parts.push("<b>" + t.khz + "</b> kHz");
