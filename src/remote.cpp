@@ -327,6 +327,8 @@ void handleApiGetStatus() {
     json += ",\"moving\":"           + String(stepper.isRunning() ? "true" : "false");
     json += ",\"tuning\":"           + String(tuneBusy() ? "true" : "false");
     json += ",\"targetSteps\":"      + String(stepper.targetPosition());
+    json += ",\"auto\":\""           + String(autoState) + "\"";
+    json += ",\"autoKhz\":"          + String(autoKhz);
     json += "}";
     apiJson(200, json);
 }

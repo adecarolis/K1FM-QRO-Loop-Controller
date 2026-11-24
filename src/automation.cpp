@@ -13,14 +13,35 @@ String wfweb_base_url;
 unsigned long lastUpdate = 0;
 const unsigned long UPDATE_INTERVAL = 300; // 300ms poll interval (was 1000ms with rigctld)
 
-// Frequency of the last automatic motor move (exact memory or interpolation).
-// Used to enforce a minimum frequency delta before triggering another
-// interpolated move, preventing the stepper from chasing every small VFO step.
-static uint32_t lastAutoMovedFrequency = 0;
+// ── Following the radio ("Memory: Auto") ─────────────────────────────────────
+// Frequency the motor was last positioned for: by an automatic move, by
+// selecting a memory, or by a tune.
+// Persisted: a restart must not move the motor off the spot it was left on.
+static uint32_t positionedKhz = 0;
+static bool     adoptFirstFrequency = false;   // nothing stored yet (first boot)
+void motorPositionedFor(uint32_t khz) {
+    if (khz == positionedKhz) return;
+    positionedKhz = khz;
+    preferences.putInt(POSITIONED_KHZ_KEY, khz);
+}
 
-// Minimum frequency change required to trigger an interpolated auto-position.
-// Exact memory matches are not subject to this guard — they always move.
-static const uint32_t AUTO_INTERPOLATE_MIN_DELTA_KHZ = 50;
+// A correction (tune or jog) is kept only while the motor is this close to
+// the expected position; further away it has been moved elsewhere by hand.
+static const long AUTO_KEEP_STEPS = 100;
+
+// The VFO must rest this long on a frequency before the motor follows, so
+// turning the dial does not drag the motor along.
+static const unsigned long AUTO_SETTLE_MS = 600;
+static bool followPending = false;
+static unsigned long followSince = 0;
+
+// What the automatic selection last did, for the web page:
+// "memory", "interpolated", "nearest" (moved), "hold" (close enough),
+// "none" (no memory to go by), "tx" (waiting for the transmission to end).
+const char *autoState = "";
+uint32_t    autoKhz = 0;
+
+static long learnedHalfWindow(uint32_t khz);
 
 // Simple JSON helper functions to avoid ArduinoJson dependency
 float extractJsonFloat(const String& json, const String& key) {
@@ -268,9 +289,9 @@ void setupAutomation() {
     preferences.begin("wifi", true);
     wfweb_base_url = preferences.getString(WFWEB_URL_KEY, "http://radio.k1fm.us:8081/api/v1/radio");
     wfwebActive = preferences.getBool(RIGCTLD_ACTIVE_KEY, false);
-    // Seed from the last known frequency so the 50 kHz guard is meaningful
-    // from the very first frequency change after power-on.
-    lastAutoMovedFrequency = currentFrequency;
+    // The motor is where the last session left it.
+    adoptFirstFrequency = !preferences.isKey(POSITIONED_KHZ_KEY);
+    positionedKhz = preferences.getInt(POSITIONED_KHZ_KEY, 0);
 
     #ifdef DEBUG
     Serial.print("Loaded wfweb_base_url: ");
@@ -285,64 +306,93 @@ void setupAutomation() {
     #endif
 }
 
+enum AutoAction { AUTO_NONE, AUTO_HOLD, AUTO_MOVE };
+
+// Should the motor move for khz, and where to?  A memory at exactly khz
+// moves unless the motor was last positioned for that same frequency.
+// Otherwise move when the expected position has shifted by more than
+// `threshold` steps since the frequency the motor was last positioned for.
+// In both cases a motor that is nowhere near the target moves.  Comparing expected positions (not the motor's actual one)
+// keeps a manual or tuned correction while the VFO moves a little; counting
+// in steps (not kHz) works on every band: 50 kHz is ~600 steps on 160 m.
+static AutoAction decideFollow(uint32_t khz, uint32_t refKhz, long motor, long threshold, long &target, const char *&why) {
+    target = positionForFrequency(khz, &why);
+    if (target < 0) return AUTO_NONE;
+    if (labs(motor - target) > AUTO_KEEP_STEPS) return AUTO_MOVE;
+    if (strcmp(why, "memory") == 0) return khz == refKhz ? AUTO_HOLD : AUTO_MOVE;
+    long ref = refKhz ? positionForFrequency(refKhz, nullptr) : -1;
+    if (ref >= 0 && labs(target - ref) <= threshold) return AUTO_HOLD;
+    return AUTO_MOVE;
+}
+
+static void followRadio() {
+    long target;
+    const char *why;
+    // a third of the sweep half-window = half the dip width at SWR 1.4
+    AutoAction a = decideFollow(currentFrequency, positionedKhz, stepper.currentPosition(), learnedHalfWindow(currentFrequency) / 3, target, why);
+    autoKhz = currentFrequency;
+    if (a == AUTO_NONE) { autoState = "none"; return; }
+    // The nearest memory becomes the current one even when the position is
+    // interpolated (shown on the page; not written to flash).
+    int nearest = findNearestMemoryByFrequency(currentFrequency, 50);
+    if (nearest >= 0) { currentMemoryIndex = nearest; previewMemoryIndex = nearest; }
+    if (a == AUTO_HOLD) { autoState = strcmp(why, "nearest") == 0 ? why : "hold"; return; }
+    autoState = why;
+    Serial.println("[auto] " + String(currentFrequency) + " kHz -> " + String(target) + " (" + why + ")");
+    if (strcmp(why, "memory") == 0) {
+        selectMemoryByFrequency(currentFrequency);
+    } else {
+        stepper_keep_enabled();
+        stepper_programmed_steps = target;
+        stepper.moveTo(stepper_programmed_steps);
+    }
+    motorPositionedFor(currentFrequency);
+}
+
 void automation_loop() {
     unsigned long currentTime = millis();
-    // while wfwebActive is set we check the current frequency every 300ms
+    // while wfwebActive is set we check the current frequency every 300ms.
+    // Not while a tune is waiting: right after a memory selection the radio
+    // may still report the previous frequency, and following that would
+    // move the motor back.
     if (currentTime - lastUpdate > UPDATE_INTERVAL
         && wfwebActive
         && stepper.distanceToGo() == 0
+        && !tuneBusy()
         && !settingFrequency
         && !settingEndstop
         && !adjusting) {
         lastUpdate = currentTime;
 
         u_int32_t frequency = getFrequencyByWfweb();
+        if (frequency == 0) return;
 
-        if (currentFrequency != frequency && frequency != 0) {
+        if (currentFrequency != frequency) {
             currentFrequency = frequency;
             printFrequency();
-            Serial.println("\nautomation_loop()");
             #ifdef DEBUG
             Serial.println("new frequency (wfweb): " + String(frequency));
             #endif
-
-            if (automaticMemorySelection) {
-                // ── Exact memory match: always move, no hysteresis guard ──────
-                bool matched = selectMemoryByFrequency(currentFrequency);
-
-                if (!matched) {
-                    // ── No exact memory: try interpolation from bracketing ─────
-                    // Only move if the new frequency is far enough from the last
-                    // automatic move.  This prevents the stepper from chasing
-                    // every small VFO step while the operator scans the band.
-                    uint32_t delta = (currentFrequency > lastAutoMovedFrequency)
-                                     ? currentFrequency - lastAutoMovedFrequency
-                                     : lastAutoMovedFrequency - currentFrequency;
-
-                    if (delta > AUTO_INTERPOLATE_MIN_DELTA_KHZ) {
-                        long interpolated = interpolatePositionByFrequency(currentFrequency, 1000);
-                        if (interpolated >= 0) {
-                            #ifdef DEBUG
-                            Serial.println("[auto] interpolated pos=" + String(interpolated)
-                                         + " for " + String(currentFrequency) + " kHz"
-                                         + " (delta=" + String(delta) + " kHz)");
-                            #endif
-                            stepper_keep_enabled();
-                            stepper_programmed_steps = interpolated;
-                            stepper.moveTo(stepper_programmed_steps);
-                            lastAutoMovedFrequency = currentFrequency;
-                        }
-                    } else {
-                        #ifdef DEBUG
-                        Serial.println("[auto] skipping interpolation — delta " + String(delta)
-                                     + " kHz < " + String(AUTO_INTERPOLATE_MIN_DELTA_KHZ) + " kHz");
-                        #endif
-                    }
-                } else {
-                    // Exact match moved the motor — update the hysteresis reference
-                    lastAutoMovedFrequency = currentFrequency;
-                }
+            if (adoptFirstFrequency) motorPositionedFor(frequency);
+            adoptFirstFrequency = false;
+            followPending = true;
+            followSince = millis();
+        }
+        if (!automaticMemorySelection) {
+            followPending = false;
+            autoState = "";
+        }
+        if (followPending && millis() - followSince >= AUTO_SETTLE_MS) {
+            // Never move under RF (split operation also changes the reported
+            // frequency for the length of a transmission).
+            String payload;
+            if (httpGet(wfweb_base_url + "/ptt", payload, 800) == 200 &&
+                extractJsonBool(payload, "transmitting")) {
+                autoState = "tx";
+                return;
             }
+            followPending = false;
+            followRadio();
         }
     }
 }
@@ -369,7 +419,7 @@ u_int32_t getFrequencyByWfweb() {
     #endif
 
     u_int32_t hz = (u_int32_t)extractJsonFloat(payload, "hz");
-    return hz / 1000; // Convert Hz to kHz
+    return (hz + 500) / 1000; // Hz to kHz, rounded like the tuner and the web page
 }
 
 bool setFrequencyByWfweb(uint32_t frequency) {
@@ -620,12 +670,6 @@ static const float    TUNE_DESCENT_SPEEDUP    = 2.0f;    // descent sweeps run a
 static const float    TUNE_DESCENT_RISE       = 0.6f;    // stop the descent this far above its lowest SWR
 static const float    TUNE_METER_LAG_S        = 0.2f;    // SWR reading lags the motor by about this
 static const long     TUNE_MEMORY_AVERAGE_WINDOW = 8;    // steps: blend with the memory inside this
-
-// When pre-positioning before a tune, jump to the nearest saved memory only
-// if its frequency is within this window.  50 kHz keeps us within the same
-// band segment; going wider risks jumping to a memory from a completely
-// different band whose position would be far from optimal.
-static const uint32_t TUNE_MEMORY_DELTA_KHZ = 50;
 
 struct SweepSample {
     long  pos;
@@ -1066,16 +1110,9 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
 
     // ── 2. Pre-position ───────────────────────────────────────────────────────
     if (!measureOnly && preposition) {
-        int nearestIdx = findNearestMemoryByFrequency(currentFrequency, TUNE_MEMORY_DELTA_KHZ);
-        long start = -1;
-        if (nearestIdx >= 0) {
-            start = memoryArray[nearestIdx].steps;
-            report("pre-position to memory " + String(memoryArray[nearestIdx].khz)
-                   + " kHz steps=" + String(start));
-        } else {
-            start = interpolatePositionByFrequency(currentFrequency, 1000);
-            if (start >= 0) report("pre-position via interpolation to " + String(start));
-        }
+        const char *why;
+        long start = positionForFrequency(currentFrequency, &why);
+        if (start >= 0) report("pre-position to " + String(start) + " (" + why + ")");
         if (start >= 0) tuneMoveFromBelow(start);
     }
 
@@ -1366,6 +1403,8 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         positionUnsure = false;  // a confirmed SWR dip confirms the position
     }
 
+    if (!measureOnly)                  motorPositionedFor(found ? currentFrequency : 0);
+
     if (tuneAbortRequested)            tuneOutcome = "aborted";
     else if (measureOnly)              tuneOutcome = result > 0 ? "measured" : "no rf";
     else if (result == -1 && !found)   tuneOutcome = "no rf";
@@ -1450,6 +1489,7 @@ static void tuneServiceHookImpl() {
 static void showTuneResultOnLcd() {
     String line1, line2;
     if (tuneOutcome == "ok")              { line1 = "TUNED"; line2 = "SWR " + String(tuneLastResult, 2); }
+    else if (tuneOutcome == "already tuned") { line1 = "ALREADY TUNED"; line2 = "SWR " + String(tuneLastResult, 2); }
     else if (tuneOutcome == "measured")   { line1 = "SWR " + String(tuneLastResult, 2); }
     else if (tuneOutcome == "not found")  { line1 = "NO DIP FOUND"; if (tuneLastResult > 0) line2 = "BEST SWR " + String(tuneLastResult, 2); }
     else if (tuneOutcome == "aborted")    { line1 = "TUNE ABORTED"; }

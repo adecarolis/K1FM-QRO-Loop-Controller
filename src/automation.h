@@ -49,4 +49,11 @@ void tune_loop();
 // Tune automatically after a memory is selected (persisted, default on).
 extern bool tuneOnSelect;
 
+// Automatic memory selection: what it last did and for which frequency.
+extern const char *autoState;
+extern uint32_t    autoKhz;
+// Record the frequency the motor was just positioned for (0 = unknown, the
+// next frequency change repositions it).
+void motorPositionedFor(uint32_t khz);
+
 #endif

@@ -18,6 +18,7 @@
 #define AUTOMATIC_MEMORY_SELECTION_KEY "auto_mem"
 #define RIGCTLD_ACTIVE_KEY "rigctld_on"  // Kept for backward compatibility
 #define TUNE_ON_SELECT_KEY "tune_on_sel"  // tune automatically after a memory is selected
+#define POSITIONED_KHZ_KEY "pos_khz"  // frequency the motor was last positioned for
 #define MOVING_KEY "moving"  // true while the motor is energized (unclean-shutdown detection)
 struct StepData {
     long steps;
@@ -85,6 +86,13 @@ int findNearestMemoryByFrequency(uint32_t khz, uint32_t maxDeltaKhz);
 // position between them.  Returns the interpolated step count, or -1 if the
 // required bracketing memories do not exist.
 long interpolatePositionByFrequency(uint32_t khz, uint32_t maxSpanKhz);
+
+// Where the motor belongs for khz: the memory at exactly khz, otherwise
+// interpolated between the neighbouring memories (within 1 MHz each side),
+// otherwise the nearest memory within 50 kHz, otherwise -1.  Used by the
+// automatic selection and by the tuner; the web page mirrors it
+// (landingFor in web/index.html).
+long positionForFrequency(uint32_t khz, const char **why = nullptr);
 
 // After a successful tune, persist the result at exactly khz: update the
 // memory at that frequency (averaging when within averageWithinSteps of it)

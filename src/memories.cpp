@@ -191,6 +191,7 @@ void selectMemoryByIndex(u_int16_t index) {
     #endif
     stepper_keep_enabled();
     stepper.moveTo(stepper_programmed_steps);
+    motorPositionedFor(currentFrequency);
     preferences.putInt(KHZ_KEY, currentFrequency);
     refreshTuningScreen();
 
@@ -356,6 +357,24 @@ long interpolatePositionByFrequency(uint32_t khz, uint32_t maxSpanKhz) {
     #endif
 
     return constrain(interpolated, 0L, (long)stepper_endstop_steps);
+}
+
+long positionForFrequency(uint32_t khz, const char **why) {
+    const char *w = "none";
+    long pos = -1;
+    int nearest = findNearestMemoryByFrequency(khz, 50);
+    if (nearest >= 0 && memoryArray[nearest].khz == khz) {
+        pos = memoryArray[nearest].steps;
+        w = "memory";
+    } else if ((pos = interpolatePositionByFrequency(khz, 1000)) >= 0) {
+        w = "interpolated";
+    } else if (nearest >= 0) {
+        pos = memoryArray[nearest].steps;
+        w = "nearest";
+    }
+    if (pos > stepper_endstop_steps) { pos = -1; w = "none"; }   // invalid memory
+    if (why) *why = w;
+    return pos;
 }
 
 bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps) {
