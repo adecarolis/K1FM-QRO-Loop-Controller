@@ -9,24 +9,24 @@
 <style>
 :root {
   --bg: #0a0e13; --bg-2: #0e141b; --panel: #111821; --panel-2: #16202b; --line: #223041; --line-2: #2c3d52;
-  --text: #e7eef6; --muted: #8796aa; --faint: #5b6b80;
+  --text: #e7eef6; --muted: #8796aa; --faint: #7f90a6;
   --accent: #46d9c8; --accent-dim: rgba(70,217,200,.16); --amber: #f7b955; --amber-dim: rgba(247,185,85,.16);
-  --good: #4cd38a; --warn: #f2cc4b; --bad: #ff6b6b;
+  --good: #4cd38a; --warn: #f2cc4b; --bad: #ff6b6b; --dz: #ff6b6b;
   --radius: 18px; --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
     --bg: #eef2f6; --bg-2: #e6ecf2; --panel: #ffffff; --panel-2: #f4f7fa; --line: #dbe3ec; --line-2: #c9d4e0;
-    --text: #13202e; --muted: #5a6b7e; --faint: #8b9aac;
-    --accent: #0f9e8f; --accent-dim: rgba(15,158,143,.12); --amber: #c77a07; --amber-dim: rgba(199,122,7,.12);
+    --text: #13202e; --muted: #5a6b7e; --faint: #64758a;
+    --accent: #0f9e8f; --accent-dim: rgba(15,158,143,.12); --dz: #b91c1c; --amber: #c77a07; --amber-dim: rgba(199,122,7,.12);
     color-scheme: light;
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     --bg: #eef2f6; --bg-2: #e6ecf2; --panel: #ffffff; --panel-2: #f4f7fa; --line: #dbe3ec; --line-2: #c9d4e0;
-    --text: #13202e; --muted: #5a6b7e; --faint: #8b9aac;
-    --accent: #0f9e8f; --accent-dim: rgba(15,158,143,.12); --amber: #c77a07; --amber-dim: rgba(199,122,7,.12);
+    --text: #13202e; --muted: #5a6b7e; --faint: #64758a;
+    --accent: #0f9e8f; --accent-dim: rgba(15,158,143,.12); --dz: #b91c1c; --amber: #c77a07; --amber-dim: rgba(199,122,7,.12);
     color-scheme: light;
   }
 }
@@ -58,15 +58,38 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .pill.tx i { background: #fff; }
 .pill.busy { color: var(--amber); border-color: rgba(247,185,85,.45); background: var(--amber-dim); }
 .pill.busy i { background: var(--amber); }
-.icon-btn { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; width: 38px; height: 38px;
+.icon-btn { border: 1px solid var(--line); background: var(--panel); border-radius: 12px; width: 44px; height: 44px; flex: none;
   display: grid; place-items: center; cursor: pointer; color: var(--muted); }
 .icon-btn:hover { color: var(--text); border-color: var(--line-2); }
 @keyframes pulse { 50% { opacity: .6; } }
 
 /* ── layout ─────────────────────────────────────────── */
 .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
-.col { display: grid; gap: 16px; align-content: start; }
-@media (max-width: 880px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.curve-btn { display: none; }
+/* Wide: radio and TUNE stay in view while memories and capacitor scroll. */
+@media (min-width: 881px) { .pinned { position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow-y: auto; scrollbar-width: none; } }
+/* Narrow: the tune card is a bar at the bottom, under the thumb. */
+@media (max-width: 880px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .wrap { padding-bottom: calc(var(--dock, 130px) + 24px); }
+  #tuneCard { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; border-radius: 18px 18px 0 0; border-width: 1px 0 0;
+    padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); box-shadow: 0 -12px 32px rgba(0,0,0,.28);
+    display: flex; flex-direction: column; max-height: 80vh; overflow-y: auto; background: var(--panel); }
+  #tuneCard > * { flex: none; width: 100%; max-width: 640px; margin-left: auto; margin-right: auto; }
+  #tuneCard h2 { display: none; }
+  #tuneCard .tune-line { order: 1; margin-top: 0; }
+  #tuneCard .tune-detail { order: 2; display: none; }
+  #tuneCard.open .tune-detail { display: block; }
+  #tuneCard .tune-actions { order: 3; margin-top: 8px; }
+  #tuneCard #chart { max-height: 42vh; margin-top: 4px; }
+  .curve-btn { display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-2);
+    background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; flex: none; }
+  .curve-btn::after { content: "▴"; margin-left: 6px; }
+  #tuneCard.open .curve-btn::after { content: "▾"; }
+  .toasts { bottom: calc(var(--dock, 130px) + 10px) !important; }
+}
 .card { background: linear-gradient(180deg, var(--panel), var(--bg-2)); border: 1px solid var(--line);
   border-radius: var(--radius); padding: 18px; position: relative; overflow: hidden; }
 .card h2 { margin: 0 0 12px; font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase;
@@ -82,13 +105,8 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .freq { font: 600 clamp(34px, 6.2vw, 54px)/1 var(--mono); letter-spacing: .02em; font-variant-numeric: tabular-nums; }
 .freq .hz { color: var(--muted); font-size: .62em; }
 .freq .unit { font: 500 14px var(--sans); color: var(--muted); margin-left: 8px; letter-spacing: .1em; }
-.mode { justify-self: end; font: 600 13px var(--mono); padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line-2);
+.mode { justify-self: end; white-space: nowrap; font: 600 13px var(--mono); padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line-2);
   color: var(--accent); background: var(--accent-dim); }
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
-.stat { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; min-width: 0; }
-.stat label { display: block; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
-.stat div { font: 600 20px var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stat small { color: var(--muted); font: 12px var(--sans); }
 .swr { margin-top: 16px; }
 .swr-top { display: flex; align-items: baseline; gap: 10px; }
 .swr-val { font: 700 30px var(--mono); font-variant-numeric: tabular-nums; }
@@ -105,10 +123,18 @@ svg { display: block; max-width: 100%; }
 #dial { width: 100%; max-width: 420px; height: auto; }
 .tick { transition: transform .5s cubic-bezier(.3,.7,.3,1), opacity .4s; }
 .needle { transition: transform .45s cubic-bezier(.3,.7,.3,1); }
-.dial-center-steps { font: 700 34px var(--mono); fill: var(--text); font-variant-numeric: tabular-nums; }
-.dial-center-sub { font: 13px var(--sans); fill: var(--muted); letter-spacing: .08em; }
-.dial-label { font: 11px var(--mono); fill: var(--faint); }
-.zoom-label { font: 600 11px var(--mono); }
+.dial-center-steps { font: 700 38px var(--mono); fill: var(--text); font-variant-numeric: tabular-nums; }
+.dial-center-sub { font: 14px var(--sans); fill: var(--muted); letter-spacing: .04em; }
+.dial-label { font: 12px var(--mono); fill: var(--faint); }
+.zoom-label { font: 600 13px var(--mono); fill: var(--text); paint-order: stroke; stroke: var(--panel-2); stroke-width: 4px; }
+.zoom-title { font: 600 12px var(--sans); fill: var(--accent); letter-spacing: .06em; }
+#dial { max-width: 480px; }
+.zoom-pick { display: flex; justify-content: center; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; margin-top: 6px; }
+.zoom-pick span { margin-right: 4px; }
+.zoom-pick button { min-height: 40px; min-width: 64px; border: 1px solid var(--line-2); background: transparent; border-radius: 10px; cursor: pointer;
+  color: var(--muted); font: 600 13px var(--mono); }
+.zoom-pick button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
+.land { text-align: center; }
 
 /* ── controls ───────────────────────────────────────── */
 .btn { border: 1px solid var(--line-2); background: var(--panel-2); border-radius: 12px; padding: 10px 14px; cursor: pointer;
@@ -121,17 +147,22 @@ svg { display: block; max-width: 100%; }
 .btn.danger { color: var(--bad); }
 .btn.danger:hover { border-color: var(--bad); }
 .btn.ghost { background: transparent; }
-.jog { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
-.jog .btn { padding: 12px 0; font-family: var(--mono); font-size: 14px; }
+.jog { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin-top: 12px; }
+.jog .btn { padding: 0; min-height: 48px; font-family: var(--mono); font-size: 14px; }
 .jog .btn.minus { color: var(--amber); }
 .jog .btn.plus { color: var(--accent); }
 .hint { color: var(--faint); font-size: 12px; margin-top: 10px; }
 kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; color: var(--muted); }
 
 .tune-actions { display: flex; gap: 10px; align-items: center; }
-.tune-actions .btn.primary { flex: 1; padding: 14px; font-size: 16px; letter-spacing: .08em; }
+.tune-actions { align-items: stretch; }
+.tune-actions .btn { min-height: 54px; font-size: 16px; letter-spacing: .06em; }
+.tune-actions .btn.primary, #abortBtn { flex: 2; }
+#swrBtn { flex: 1; max-width: 170px; }
+#abortBtn { color: #fff; background: #c92a2a; border-color: #c92a2a; }
 .chart-empty { color: var(--faint); font-size: 13px; padding: 18px 4px 6px; }
-.tune-state { margin-top: 12px; min-height: 22px; color: var(--muted); font-size: 13px; display: flex; gap: 10px; flex-wrap: wrap; }
+.tune-line { display: flex; align-items: center; gap: 10px; margin-top: 12px; min-height: 36px; }
+.tune-state { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; line-height: 1.35; }
 .tune-state b { color: var(--text); font-family: var(--mono); font-weight: 600; }
 #chart { width: 100%; height: auto; margin-top: 10px; }
 .axis { stroke: var(--line); stroke-width: 1; }
@@ -146,24 +177,30 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 
 /* ── memories ───────────────────────────────────────── */
 .bands { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
-.band { border: 1px solid var(--line); background: var(--panel-2); border-radius: 999px; padding: 5px 11px; cursor: pointer;
-  font: 600 12px var(--mono); color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+.band { border: 1px solid var(--line); background: var(--panel-2); border-radius: 999px; padding: 0 14px; min-height: 40px; cursor: pointer;
+  font: 600 13px var(--mono); color: var(--muted); display: inline-flex; gap: 7px; align-items: center; }
 .band i { width: 8px; height: 8px; border-radius: 50%; }
 .band small { color: var(--faint); font-weight: 400; }
 .band.active { color: var(--text); border-color: var(--line-2); background: var(--panel); box-shadow: inset 0 0 0 1px var(--line-2); }
 #map { width: 100%; height: auto; }
-.mem-list { display: grid; gap: 6px; margin-top: 12px; }
-.mem { display: grid; grid-template-columns: 10px 1fr auto auto 34px; gap: 12px; align-items: center; padding: 10px 12px;
-  border-radius: 12px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; transition: border-color .15s, background .15s; }
-.mem:hover { border-color: var(--line-2); }
-.mem.current { border-color: var(--accent); background: var(--accent-dim); }
-.mem .sw { width: 10px; height: 10px; border-radius: 3px; }
-.mem .k { font: 600 16px var(--mono); }
-.mem .s { font: 13px var(--mono); color: var(--muted); }
-.mem .d { font: 12px var(--mono); color: var(--faint); min-width: 64px; text-align: right; }
-.mem .flag { color: var(--amber); font: 11px var(--sans); margin-left: 8px; }
-.mem .del { border: 0; background: transparent; color: var(--faint); cursor: pointer; border-radius: 8px; height: 30px; }
-.mem .del:hover { color: var(--bad); background: rgba(255,107,107,.1); }
+#map { margin-top: 14px; }
+.mem-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.mem { position: relative; }
+.mem .pick { width: 100%; min-height: 60px; padding: 8px 12px 8px 16px; text-align: left; border-radius: 12px; border: 1px solid var(--line-2);
+  background: var(--panel-2); cursor: pointer; overflow: hidden; position: relative; touch-action: manipulation; }
+.mem .pick:hover { border-color: var(--accent); }
+.mem .pick:disabled { opacity: .5; cursor: not-allowed; }
+.mem .sw { position: absolute; left: 0; top: 0; bottom: 0; width: 5px; }
+.mem .k { font: 600 19px var(--mono); }
+.mem .s { display: block; font: 12px var(--mono); color: var(--muted); }
+.mem .flag { color: var(--amber); font: 12px var(--sans); }
+.mem.current .pick { border-color: var(--accent); background: var(--accent-dim); box-shadow: inset 0 0 0 1px var(--accent); }
+.mem .del { display: none; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; border-radius: 10px;
+  background: #c92a2a; color: #fff; cursor: pointer; font-size: 16px; }
+.mem-list.editing .del { display: block; }
+.mem-list.editing .d, .mem-list.editing .flag { display: none; }
+.mem-list.editing .pick { border-style: dashed; cursor: default; }
+.mem-list .empty { grid-column: 1 / -1; }
 .mem-actions { display: flex; gap: 8px; margin-top: 12px; }
 .empty { color: var(--faint); font-size: 13px; padding: 14px; text-align: center; }
 
@@ -176,7 +213,29 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .drawer.show { transform: none; }
 .drawer h3 { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 22px 0 10px; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
-.row p { margin: 2px 0 0; color: var(--faint); font-size: 12px; }
+.row p, .help { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.row.follow { padding-top: 0; margin-bottom: 12px; }
+.drawer .row { align-items: flex-start; }
+.danger-zone { margin: 56px 0 24px; border: 2px solid var(--dz); border-radius: 14px; background: rgba(255,75,75,.07); }
+.danger-zone > :not(summary) { margin-left: 16px; margin-right: 16px; }
+.danger-zone[open] { padding-bottom: 18px; }
+.danger-zone summary { display: flex; align-items: center; gap: 12px; padding: 14px 16px; cursor: pointer; list-style: none; color: var(--dz); }
+.danger-zone summary::-webkit-details-marker { display: none; }
+.danger-zone summary::after { content: "▸"; margin-left: auto; }
+.danger-zone[open] summary::after { content: "▾"; }
+.danger-zone summary b { display: block; text-transform: uppercase; letter-spacing: .08em; }
+.danger-zone summary small { display: block; margin-top: 2px; font-size: 12.5px; }
+.danger-zone .dz-icon { font-size: 22px; }
+.danger-zone h3, .danger-zone .dz-warn { color: var(--dz); }
+.danger-zone .dz-warn { font-weight: 600; font-size: 13px; line-height: 1.45; margin-top: 0; }
+.danger-zone .row { border-bottom-color: rgba(255,75,75,.3); }
+.danger-zone .field input { border-color: rgba(255,75,75,.5); }
+.danger-zone .switch input:checked + span { background: var(--dz); }
+.danger-zone .btn.danger { color: #fff; background: #c92a2a; border-color: #c92a2a; }
+.danger-zone .btn.danger:hover { background: #a61e1e; }
+.danger-zone .row > div:first-child, .danger-zone .field label { color: var(--dz); }
+.danger-zone .row p { color: var(--muted); }
+.help b, .row p b { color: var(--text); font-weight: 600; }
 .switch { position: relative; width: 44px; height: 26px; flex: none; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--line-2); transition: background .2s; cursor: pointer; }
@@ -204,12 +263,14 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
   .brand span { display: none; }
   .pill { padding: 4px 9px; font-size: 11px; }
   .jog { grid-template-columns: repeat(4, 1fr); }
-  .stats { gap: 8px; }
-  .stat { padding: 9px 10px; }
-  .stat div { font-size: 17px; }
+  /* same size under same size: −100 −10 −5 −1 / +100 +10 +5 +1 */
+  .jog [data-step="100"] { order: 1; } .jog [data-step="10"] { order: 2; } .jog [data-step="5"] { order: 3; } .jog [data-step="1"] { order: 4; }
   .card { padding: 16px 14px; }
-  .mem { grid-template-columns: 10px 1fr auto 34px; }
-  .mem .d { display: none; }
+  .mem-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .freq { font-size: clamp(30px, 9.2vw, 54px); }
+  .freq .unit { display: none; }
+  .band { padding: 0 11px; gap: 6px; }
+  .dial-label { font-size: 15px; } .zoom-label { font-size: 16px; } .zoom-title { font-size: 14px; letter-spacing: 0; } .dial-center-sub { font-size: 17px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
@@ -240,9 +301,9 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
     </form>
   </div>
 
-  <div class="grid">
-    <div class="col">
-      <section class="card">
+  <main class="grid">
+    <div class="col pinned">
+      <section class="card" aria-label="Radio">
         <h2>Radio<span class="sub" id="radioSub">–</span></h2>
         <div class="readout">
           <div class="freq" id="freq">–</div>
@@ -253,17 +314,47 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
           <div class="swr-bar"><div class="mark" id="swrMark" style="left:0"></div></div>
           <div class="swr-scale"><span>1.0</span><span>1.5</span><span>2</span><span>3</span><span>5+</span></div>
         </div>
-        <div class="stats">
-          <div class="stat"><label>Position</label><div id="stPos">–</div><small id="stTarget">steps</small></div>
-          <div class="stat"><label>Capacitor</label><div id="stPf">–</div><small>pF (approx.)</small></div>
-          <div class="stat"><label>Lands at</label><div id="stLand">–</div><small id="stLandWhy">for this frequency</small></div>
-        </div>
       </section>
 
-      <section class="card">
+      <!-- On a narrow screen this card is the bar fixed at the bottom. -->
+      <section class="card" id="tuneCard" aria-label="Tune">
+        <h2>Tune<span class="sub" id="tuneSub"></span></h2>
+        <div class="tune-actions">
+          <button class="btn primary" id="tuneBtn" title="Tune at the radio's frequency (transmits about 4 W)">TUNE</button>
+          <button class="btn danger" id="abortBtn" hidden>ABORT</button>
+          <button class="btn" id="swrBtn" title="Measure SWR here (transmits about 4 W for a second)">SWR</button>
+        </div>
+        <div class="tune-line">
+          <div class="tune-state" id="tuneState" role="status"></div>
+          <button class="curve-btn" id="curveBtn" aria-expanded="false" aria-controls="tuneDetail">Curve</button>
+        </div>
+        <div class="tune-detail" id="tuneDetail">
+          <div class="chart-empty" id="chartEmpty">The SWR curve is drawn here while the capacitor sweeps.</div>
+          <svg id="chart" viewBox="0 0 600 250" role="img" aria-label="SWR against motor position"></svg>
+          <div class="legend" id="chartLegend"><span><i style="background:var(--accent)"></i>sweep up</span><span><i style="background:var(--amber)"></i>sweep down</span><span><i style="background:var(--text);height:2px"></i>centre</span></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="card" aria-label="Memories">
+        <h2>Memories<span class="sub" id="memSub"></span></h2>
+        <div class="row follow"><div>Follow the radio<p id="followText">–</p></div><label class="switch"><input type="checkbox" id="followSw" aria-label="Follow the radio"><span></span></label></div>
+        <div class="bands" id="bands" role="group" aria-label="Band"></div>
+        <div class="mem-list" id="memList"></div>
+        <div class="mem-actions">
+          <button class="btn" id="saveBtn">Save position</button>
+          <button class="btn ghost" id="editBtn" aria-pressed="false">Delete…</button>
+        </div>
+        <svg id="map" viewBox="0 0 600 190" role="img" aria-label="Memory map for the selected band"></svg>
+      </section>
+
+      <section class="card" aria-label="Capacitor">
         <h2>Capacitor<span class="sub" id="dialSub"></span></h2>
-        <div class="dial-wrap"><svg id="dial" viewBox="0 0 400 380" role="img" aria-label="Capacitor position dial"></svg></div>
-        <div class="jog" role="group" aria-label="Jog the motor">
+        <div class="dial-wrap"><svg id="dial" viewBox="0 0 420 486" role="img" aria-label="Capacitor position: full travel, with a close-up around the motor"></svg></div>
+        <div class="zoom-pick" role="group" aria-label="Close-up width"><span>Close-up</span><button data-zoom="100">±100</button><button data-zoom="300">±300</button><button data-zoom="1000">±1000</button></div>
+        <p class="help land" id="landText"></p>
+        <div class="jog" role="group" aria-label="Move the motor, in steps">
           <button class="btn minus" data-step="-100">−100</button><button class="btn minus" data-step="-10">−10</button>
           <button class="btn minus" data-step="-5">−5</button><button class="btn minus" data-step="-1">−1</button>
           <button class="btn plus" data-step="1">+1</button><button class="btn plus" data-step="5">+5</button>
@@ -272,32 +363,7 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
         <div class="hint"><kbd>←</kbd> <kbd>→</kbd> 1 step · with <kbd>Shift</kbd> 10 · with <kbd>Alt</kbd> 100 · <kbd>Esc</kbd> aborts a tune</div>
       </section>
     </div>
-
-    <div class="col">
-      <section class="card">
-        <h2>Tune<span class="sub" id="tuneSub"></span></h2>
-        <div class="tune-actions">
-          <button class="btn primary" id="tuneBtn">TUNE</button>
-          <button class="btn" id="swrBtn">SWR</button>
-          <button class="btn danger" id="abortBtn" hidden>Abort</button>
-        </div>
-        <div class="tune-state" id="tuneState"></div>
-        <div class="chart-empty" id="chartEmpty">The SWR curve is drawn here while the capacitor sweeps.</div>
-        <svg id="chart" viewBox="0 0 600 250" role="img" aria-label="SWR against motor position"></svg>
-        <div class="legend" id="chartLegend"><span><i style="background:var(--accent)"></i>sweep up</span><span><i style="background:var(--amber)"></i>sweep down</span><span><i style="background:var(--text);height:2px"></i>centre</span></div>
-      </section>
-
-      <section class="card">
-        <h2>Memories<span class="sub" id="memSub"></span></h2>
-        <div class="bands" id="bands"></div>
-        <svg id="map" viewBox="0 0 600 190" role="img" aria-label="Memory map for the selected band"></svg>
-        <div class="mem-list" id="memList"></div>
-        <div class="mem-actions">
-          <button class="btn" id="saveBtn">Save position as memory</button>
-        </div>
-      </section>
-    </div>
-  </div>
+  </main>
   <footer id="footer">K1FM QRO Loop Controller</footer>
 </div>
 
@@ -307,23 +373,39 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
     <b style="letter-spacing:.12em">SETTINGS</b>
     <button class="icon-btn" id="closeSettings" aria-label="Close">✕</button>
   </div>
-  <h3>Automation</h3>
-  <div class="row"><div>Radio control<p>Follow the radio through wfweb</p></div><label class="switch"><input type="checkbox" id="setRadio"><span></span></label></div>
-  <div class="row"><div>Automatic memories<p>Move the motor as the VFO changes (no transmit)</p></div><label class="switch"><input type="checkbox" id="setAuto"><span></span></label></div>
-  <div class="row"><div>Tune after selecting a memory<p>One short low-power carrier on the memory's frequency</p></div><label class="switch"><input type="checkbox" id="setTuneSel"><span></span></label></div>
-  <h3>Position</h3>
-  <div class="row"><div>Adjust mode<p>Jog to the true dip, then leave adjust mode to re-reference the counter there</p></div><label class="switch"><input type="checkbox" id="setAdjust"><span></span></label></div>
-  <div class="field"><label for="posInput">Set current position (steps)</label><input id="posInput" type="number" min="0"></div>
-  <div class="btns"><button class="btn" id="posBtn">Set position</button></div>
-  <div class="field"><label for="endInput">Endstop (steps)</label><input id="endInput" type="number" min="1"></div>
-  <div class="btns"><button class="btn" id="endBtn">Set endstop</button></div>
-  <p class="hint" id="motionInfo"></p>
-  <h3>Memories</h3>
-  <div class="btns"><button class="btn" id="exportBtn">Export JSON</button><button class="btn" id="importBtn">Import JSON…</button><input type="file" id="importFile" accept="application/json,.json" hidden></div>
-  <h3>Network</h3>
-  <div class="field"><label for="urlInput">wfweb API URL</label><input id="urlInput"></div>
-  <div class="btns"><button class="btn" id="urlBtn">Save URL</button><button class="btn danger" id="discBtn">Disconnect WiFi</button></div>
-  <p class="hint" id="netInfo"></p>
+  <h3>Radio</h3>
+  <div class="row"><div>Connect to the radio<p>Lets the controller read the radio's frequency and transmit for tuning, through wfweb. <b>Off:</b> the motor only moves when you move it, TUNE and SWR are disabled, and Follow the radio is switched off too.</p></div><label class="switch"><input type="checkbox" id="setRadio" aria-label="Connect to the radio"><span></span></label></div>
+  <div class="row"><div>Follow the radio<p>When you change frequency on the radio or in wfweb, the motor moves to where the antenna should resonate and the matching memory is selected. It waits until the dial rests, ignores changes too small to matter, and <b>never transmits</b>. Press TUNE to finish.</p></div><label class="switch"><input type="checkbox" id="setAuto" aria-label="Follow the radio"><span></span></label></div>
+  <div class="row"><div>Tune after I select a memory<p>When you pick a memory (here or with the buttons), the radio goes to its frequency, the motor moves there, and a tune follows. <b>This transmits</b> about 4 W for 1 to 20 seconds. <b>Off:</b> the motor only moves. Following the radio never triggers it.</p></div><label class="switch"><input type="checkbox" id="setTuneSel" aria-label="Tune after I select a memory"><span></span></label></div>
+  <h3>Memory backup</h3>
+  <p class="help">Saves all memories to a file on this device.</p>
+  <div class="btns"><button class="btn" id="exportBtn">Export memories</button></div>
+  <h3>Information</h3>
+  <p class="help" id="netInfo"></p>
+  <p class="help" id="motionInfo"></p>
+
+  <details class="danger-zone" id="dangerZone">
+    <summary><span class="dz-icon" aria-hidden="true">⚠</span><span><b>Do not touch</b><small>Setup and repair only. Never needed in normal use.</small></span></summary>
+    <p class="dz-warn">Mistakes here can make every memory wrong, drive the capacitor past its limit, or cut the controller off the network.</p>
+
+    <h3>Motor position</h3>
+    <p class="help">The controller cannot see the motor: it counts steps. Use these only if the count no longer matches the capacitor, for example when all memories are off by the same amount.</p>
+    <div class="row"><div>Re-reference by moving (adjust mode)<p>1. Select a memory you trust. 2. Switch this on: the count is frozen. 3. Jog until SWR is lowest. 4. Switch it off: this spot now has the frozen count. The controller does not follow the radio meanwhile.</p></div><label class="switch"><input type="checkbox" id="setAdjust" aria-label="Adjust mode"><span></span></label></div>
+    <div class="field"><label for="posInput">Current position is (steps)</label><input id="posInput" type="number" min="0"><p class="help">Renumbers where the motor is now, <b>without moving it</b>. Every memory then refers to the new count.</p></div>
+    <div class="btns"><button class="btn danger" id="posBtn">Set position</button></div>
+    <div class="field"><label for="endInput">Endstop (highest allowed position)</label><input id="endInput" type="number" min="1"><p class="help">There are no limit switches: the motor is never sent above this count, or below 0. It protects the capacitor, so raise it only if you know there is travel left.</p></div>
+    <div class="btns"><button class="btn danger" id="endBtn">Set endstop</button></div>
+
+    <h3>Replace memories</h3>
+    <p class="help">Import <b>deletes all memories</b> and loads those in a file. Export first.</p>
+    <div class="btns"><button class="btn danger" id="importBtn">Import memories…</button><input type="file" id="importFile" accept="application/json,.json" hidden></div>
+
+    <h3>Network</h3>
+    <div class="field"><label for="urlInput">wfweb address</label><input id="urlInput"><p class="help">Where the controller finds wfweb, for example http://radio.local:8081/api/v1/radio. If it is wrong, the controller loses the radio.</p></div>
+    <div class="btns"><button class="btn danger" id="urlBtn">Save address</button></div>
+    <p class="help" style="margin-top:14px">Disconnect makes the controller leave this network and start its own ("K1FM Loop Controller") so you can choose another. This page stops working until then.</p>
+    <div class="btns"><button class="btn danger" id="discBtn">Disconnect WiFi</button></div>
+  </details>
 </aside>
 
 <dialog id="dlg"><form method="dialog"><h3 id="dlgTitle"></h3><p id="dlgText"></p><div id="dlgBody"></div>
@@ -394,6 +476,7 @@ function confirmDlg(title, text, okLabel = "OK", bodyEl = null) {
     const d = $("dlg"); $("dlgTitle").textContent = title; $("dlgText").textContent = text;
     const b = $("dlgBody"); b.innerHTML = ""; if (bodyEl) b.appendChild(bodyEl);
     $("dlgOk").textContent = okLabel;
+    d.returnValue = "";   // Esc keeps the previous answer: a stale "ok" would confirm this one
     d.onclose = () => res(d.returnValue === "ok");
     d.showModal();
   });
@@ -467,17 +550,21 @@ function render() {
   } else ps.hidden = true;
   if (!c) return;
   $("unsureBanner").classList.toggle("show", !!c.positionUnsure);
-  $("stPos").textContent = c.currentSteps;
-  $("stTarget").textContent = c.moving ? "→ " + c.targetSteps : "steps";
-  $("stPf").textContent = fmt(pF(c.currentSteps), 1);
   const busyNow = c.tuning;
-  $("tuneBtn").disabled = busyNow || !c.wfwebActive; $("swrBtn").disabled = busyNow || !c.wfwebActive;
-  $("abortBtn").hidden = !busyNow;
-  $("tuneBtn").textContent = busyNow ? "TUNING…" : "TUNE";
+  if (S.dockBusy && !busyNow) S.tuneGuard = Date.now() + 2000;   // a late tap on ABORT must not start a tune
+  $("tuneBtn").disabled = busyNow || !c.wfwebActive || Date.now() < (S.tuneGuard || 0); $("swrBtn").disabled = busyNow || !c.wfwebActive;
+  $("abortBtn").hidden = !busyNow; $("tuneBtn").hidden = busyNow;
+  document.querySelectorAll(".mem .pick").forEach(b => b.disabled = busyNow);
+  if (busyNow !== S.dockBusy) {        // the curve opens by itself while tuning
+    if (busyNow) { clearTimeout(S.dockT); openCurve(true); }
+    else if (S.dockBusy) { setTimeout(render, 2050); S.dockT = setTimeout(() => openCurve(false), 8000); }
+    S.dockBusy = busyNow;
+  }
   document.querySelectorAll(".jog .btn").forEach(b => b.disabled = busyNow);
-  $("tuneSub").textContent = c.wfwebActive ? "" : "radio control is off";
+  $("tuneSub").textContent = c.wfwebActive ? "" : "not connected to the radio";
   renderDial();
   renderLanding();
+  renderFollow();
   markCurrentMemory();
 }
 
@@ -505,40 +592,70 @@ function renderRadio() {
   renderLanding();
 }
 
-// Where the firmware would put the motor for the radio's frequency: the
-// nearest memory within 50 kHz, otherwise interpolation between memories
-// within 1 MHz on each side (same rules as the tuner's pre-positioning).
+// Where the firmware puts the motor for a frequency (positionForFrequency in
+// memories.cpp): the memory at exactly that frequency, else interpolated
+// between the neighbours within 1 MHz, else the nearest memory within 50 kHz.
 function landingFor(khz) {
   if (!S.mems.length || !khz) return null;
-  let best = null;
-  for (const m of S.mems) { const d = Math.abs(m.khz - khz); if (d <= 50 && (!best || d < Math.abs(best.khz - khz))) best = m; }
-  if (best) return { steps: best.steps, why: best.khz === khz ? "memory" : "memory " + best.khz + " kHz" };
-  let lo = null, hi = null;
+  let near = null, lo = null, hi = null;
   for (const m of S.mems) {
-    if (m.khz < khz && khz - m.khz <= 1000 && (!lo || m.khz > lo.khz)) lo = m;
-    if (m.khz > khz && m.khz - khz <= 1000 && (!hi || m.khz < hi.khz)) hi = m;
+    const d = Math.abs(m.khz - khz);
+    if (d === 0) return { steps: m.steps, why: "memory" };
+    if (d <= 50 && (!near || d < Math.abs(near.khz - khz))) near = m;
+    if (m.khz < khz && d <= 1000 && (!lo || m.khz > lo.khz)) lo = m;
+    if (m.khz > khz && d <= 1000 && (!hi || m.khz < hi.khz)) hi = m;
   }
-  if (lo && hi) return { steps: Math.round(lo.steps + (khz - lo.khz) / (hi.khz - lo.khz) * (hi.steps - lo.steps)), why: "interpolated" };
-  return null;
+  if (lo && hi) return { steps: Math.trunc(lo.steps + (khz - lo.khz) / (hi.khz - lo.khz) * (hi.steps - lo.steps)), why: `between ${lo.khz} and ${hi.khz}` };
+  return near ? { steps: near.steps, why: "nearest, " + near.khz + " kHz" } : null;
+}
+// One line saying what the automatic selection is doing.
+function renderFollow() {
+  const c = S.ctrl; if (!c) return;
+  $("followSw").checked = c.automaticMemorySelection;
+  $("followSw").disabled = c.tuning;
+  const k = c.autoKhz, m = S.mems[c.currentMemory];
+  $("followText").textContent = !c.wfwebActive ? "Off: not connected to the radio (see Settings)"
+    : !c.automaticMemorySelection ? "Off: changing frequency on the radio does not move the motor"
+    : c.autoKhz && c.currentFrequency !== c.autoKhz && !c.tuning && c.auto !== "tx" ? "On: waiting for the dial to rest"
+    : c.auto === "memory" ? `On: ${k} kHz, memory selected`
+    : c.auto === "interpolated" ? `On: ${k} kHz, positioned between memories`
+    : c.auto === "nearest" ? `On: ${k} kHz, using the nearest memory` + (m ? ` (${m.khz})` : "")
+    : c.auto === "hold" ? `On: ${k} kHz, close enough, motor not moved`
+    : c.auto === "none" ? `On: no memory near ${k} kHz, motor not moved. Tune there once to create one`
+    : c.auto === "tx" ? "On: waiting for the transmission to end"
+    : "On: the motor moves when you change frequency on the radio";
 }
 function radioKhz() { return S.radio.ok ? Math.round(S.radio.hz / 1000) : (S.ctrl ? S.ctrl.currentFrequency : 0); }
 function renderLanding() {
-  const l = landingFor(radioKhz());
-  $("stLand").textContent = l ? l.steps : "–";
-  $("stLandWhy").textContent = l ? (l.why + (S.ctrl ? " · Δ " + (l.steps - S.ctrl.currentSteps) : "")) : "no nearby memory";
+  const k = radioKhz(), l = landingFor(k), c = S.ctrl;
+  if (!k || !c) { $("landText").textContent = ""; return; }
+  const d = l ? l.steps - c.currentSteps : 0;
+  $("landText").textContent = !l ? `No memory near ${k} kHz to estimate a position from`
+    : `For ${k} kHz the memories say ${l.steps} (${l.why})` + (d ? `: ${Math.abs(d)} steps ${d > 0 ? "up" : "down"} from here` : ": the motor is there");
+}
+// The tune card's curve, on narrow screens where the card is a bar.
+function openCurve(on) {
+  $("tuneCard").classList.toggle("open", on); $("curveBtn").setAttribute("aria-expanded", on);
+  renderTune();
 }
 
 // ── Dial ─────────────────────────────────────────────────────────────────
-// Outer ring: the whole travel, 0..endstop over 270°, memories as band-coloured
-// ticks.  Inner ring: ±ZOOM steps around the motor, which always sits at the
-// top; nearby memories slide past as the capacitor turns.
-const CX = 200, CY = 196, R = 158, RZ = 104, ZOOM = 300;
-let dialBuilt = false, dialEnd = 0, dialMemKey = "";
+// Top: the whole travel, 0..endstop over 270°, memories as band-coloured
+// ticks.  Bottom: a ruler magnifying ±zoom steps around the motor, which is
+// always in its middle.  A beam runs from the slice of the dial the ruler
+// shows to the ruler, so it is clear what is being magnified.
+const CX = 210, CY = 176, R = 146, RY = 346, RH = 96, RX0 = 12, RX1 = 408;
+let dialBuilt = false, dialEnd = 0, dialMemKey = "", dispPos = null, dispRaf = 0;
+let zoom = 300;
+try { const z = +localStorage.getItem("zoom"); if ([100, 300, 1000].includes(z)) zoom = z; } catch (e) {}
 const ang = (s, end) => 135 + 270 * Math.max(0, Math.min(1, s / end));
 function polar(r, deg) { const a = deg * Math.PI / 180; return [CX + r * Math.cos(a), CY + r * Math.sin(a)]; }
 function arcPath(r, a0, a1) {
   const [x0, y0] = polar(r, a0), [x1, y1] = polar(r, a1);
   return `M ${x0} ${y0} A ${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1} ${y1}`;
+}
+function txt(parent, x, y, cls, anchor, str, extra = {}) {
+  const t = el("text", { x, y, class: cls, "text-anchor": anchor, ...extra }, parent); t.textContent = str; return t;
 }
 function buildDial(end) {
   const svg = $("dial"); svg.innerHTML = "";
@@ -547,89 +664,126 @@ function buildDial(end) {
   el("stop", { offset: "0", "stop-color": "#ff6b6b", "stop-opacity": ".55" }, g);
   el("stop", { offset: ".5", "stop-color": "#46d9c8", "stop-opacity": ".55" }, g);
   el("stop", { offset: "1", "stop-color": "#748ffc", "stop-opacity": ".55" }, g);
-  const glow = el("filter", { id: "glow", x: "-50%", y: "-50%", width: "200%", height: "200%" }, defs);
-  el("feGaussianBlur", { stdDeviation: "3", result: "b" }, glow);
-  const fm = el("feMerge", {}, glow); el("feMergeNode", { in: "b" }, fm); el("feMergeNode", { in: "SourceGraphic" }, fm);
+  const bg = el("linearGradient", { id: "beamGrad", gradientUnits: "userSpaceOnUse", x1: 0, x2: 0, y1: CY - R, y2: RY }, defs);
+  el("stop", { offset: "0", "stop-color": "var(--accent)", "stop-opacity": ".42" }, bg);
+  el("stop", { offset: "1", "stop-color": "var(--accent)", "stop-opacity": ".10" }, bg);
+  const cp = el("clipPath", { id: "rulerClip" }, defs);
+  el("rect", { x: RX0, y: RY - 2, width: RX1 - RX0, height: RH + 4, rx: 12 }, cp);
 
-  el("path", { d: arcPath(R, 135, 405), stroke: "url(#trackGrad)", "stroke-width": 6, fill: "none", "stroke-linecap": "round" }, svg);
-  el("path", { d: arcPath(RZ, 135, 405), stroke: "var(--line-2)", "stroke-width": 1.5, fill: "none", "stroke-dasharray": "2 4" }, svg);
-  // capacitance scale
+  el("path", { id: "beam", fill: "url(#beamGrad)" }, svg);
+  el("path", { d: arcPath(R, 135, 405), stroke: "url(#trackGrad)", "stroke-width": 7, fill: "none", "stroke-linecap": "round" }, svg);
   for (const p of [400, 300, 200, 100, 50]) {
     const s = stepsForPf(p); if (s < 0 || s > end) continue;
-    const a = ang(s, end), [x1, y1] = polar(R - 7, a), [x2, y2] = polar(R - 13, a), [tx, ty] = polar(R - 25, a);
+    const a = ang(s, end), [x1, y1] = polar(R - 8, a), [x2, y2] = polar(R - 14, a), [tx, ty] = polar(R - 30, a);
     el("line", { x1, y1, x2, y2, stroke: "var(--faint)", "stroke-width": 1 }, svg);
-    const t = el("text", { x: tx, y: ty + 3, "text-anchor": "middle", class: "dial-label" }, svg); t.textContent = p + "p";
+    txt(svg, tx, ty + 4, "dial-label", "middle", p + "p");
   }
   el("g", { id: "memTicks" }, svg);
-  el("g", { id: "zoomTicks" }, svg);
-  // zoom-ring centre marker (the motor)
-  const [mx, my] = polar(RZ + 9, 270);
-  el("path", { d: `M ${mx - 6} ${my - 8} L ${mx + 6} ${my - 8} L ${mx} ${my}`, fill: "var(--accent)" }, svg);
-  // needles
-  const target = el("g", { id: "targetNeedle", class: "needle", opacity: 0 }, svg);
-  el("line", { x1: CX, y1: CY, x2: CX + R - 4, y2: CY, stroke: "var(--amber)", "stroke-width": 2, "stroke-dasharray": "5 5" }, target);
-  const needle = el("g", { id: "needle", class: "needle", filter: "url(#glow)" }, svg);
-  el("line", { x1: CX + RZ + 14, y1: CY, x2: CX + R + 14, y2: CY, stroke: "var(--accent)", "stroke-width": 4, "stroke-linecap": "round" }, needle);
-  // centre readout
-  el("circle", { cx: CX, cy: CY, r: 64, fill: "var(--panel)", stroke: "var(--line)" }, svg);
-  const t1 = el("text", { id: "dialSteps", x: CX, y: CY + 6, "text-anchor": "middle", class: "dial-center-steps" }, svg); t1.textContent = "–";
-  const t2 = el("text", { id: "dialSub2", x: CX, y: CY + 28, "text-anchor": "middle", class: "dial-center-sub" }, svg); t2.textContent = "STEPS";
-  const t3 = el("text", { x: CX, y: CY - 30, "text-anchor": "middle", class: "dial-center-sub" }, svg); t3.textContent = "±" + ZOOM + " ZOOM";
-  const [lx, ly] = polar(R + 4, 135), [rx, ry] = polar(R + 4, 405);
-  const l0 = el("text", { x: lx - 4, y: ly + 18, "text-anchor": "middle", class: "dial-label" }, svg); l0.textContent = "0";
-  const l1 = el("text", { x: rx + 4, y: ry + 18, "text-anchor": "middle", class: "dial-label" }, svg); l1.textContent = end;
+  el("line", { id: "targetMark", stroke: "var(--amber)", "stroke-width": 4, "stroke-linecap": "round", opacity: 0 }, svg);
+  el("path", { id: "lens", stroke: "var(--accent)", "stroke-width": 13, fill: "none", opacity: .9 }, svg);
+  el("circle", { cx: CX, cy: CY, r: 78, fill: "var(--panel)", stroke: "var(--line)" }, svg);
+  txt(svg, CX, CY + 8, "dial-center-steps", "middle", "–", { id: "dialSteps" });
+  txt(svg, CX, CY - 32, "dial-center-sub", "middle", "steps");
+  txt(svg, CX, CY + 36, "dial-center-sub", "middle", "", { id: "dialSub2" });
+  const [lx, ly] = polar(R, 135), [rx, ry] = polar(R, 405);
+  txt(svg, lx - 12, ly + 20, "dial-label", "middle", "0");
+  txt(svg, rx + 12, ry + 20, "dial-label", "middle", end);
+
+  // close-up ruler
+  el("rect", { x: RX0, y: RY, width: RX1 - RX0, height: RH, rx: 12, fill: "var(--panel-2)", stroke: "var(--accent)", "stroke-width": 2 }, svg);
+  el("g", { id: "ruler", "clip-path": "url(#rulerClip)" }, svg);
+  txt(svg, CX, RY + RH + 20, "zoom-title", "middle", "", { id: "zoomTitle" });
+  txt(svg, RX0, RY + RH + 38, "dial-label", "start", "", { id: "offL" });
+  txt(svg, RX1, RY + RH + 38, "dial-label", "end", "", { id: "offR" });
   dialBuilt = true; dialEnd = end; dialMemKey = "";
+}
+// Everything that depends on the motor position, drawn for position `cur`.
+function drawDialAt(cur) {
+  const c = S.ctrl, end = dialEnd;
+  let a0 = ang(cur - zoom, end), a1 = ang(cur + zoom, end);
+  if (a1 - a0 < 4) { const m = (a0 + a1) / 2; a0 = m - 2; a1 = m + 2; }
+  $("lens").setAttribute("d", arcPath(R, a0, a1));
+  // Beam: between the two outermost tangent-like lines from the slice to the ruler.
+  const [p0x, p0y] = polar(R, a0), [p1x, p1y] = polar(R, a1);
+  const [lX, lY, rX, rY] = p0x <= p1x ? [p0x, p0y, p1x, p1y] : [p1x, p1y, p0x, p0y];
+  $("beam").setAttribute("d", `M ${lX} ${lY} L ${rX} ${rY} L ${RX1 - 6} ${RY} L ${RX0 + 6} ${RY} Z`);
+  $("dialSteps").textContent = Math.round(cur);
+
+  const g = $("ruler"); g.innerHTML = "";
+  const X = v => CX + (v - cur) / zoom * (RX1 - RX0) / 2, yb = RY + RH - 26;
+  const major = zoom / 3 >= 100 ? (zoom >= 1000 ? 500 : 100) : 50;
+  const small = zoom >= 1000 ? 50 : zoom >= 300 ? 20 : 5;
+  el("line", { x1: RX0, x2: RX1, y1: yb, y2: yb, stroke: "var(--line-2)" }, g);
+  for (let v = Math.ceil((cur - zoom) / small) * small; v <= cur + zoom; v += small) {
+    if (v < 0 || v > end) continue;
+    const M = v % major === 0;
+    el("line", { x1: X(v), x2: X(v), y1: yb, y2: yb + (M ? 9 : 5), stroke: "var(--faint)", opacity: M ? 1 : .5 }, g);
+    if (M && X(v) > RX0 + 22 && X(v) < RX1 - 22 && Math.abs(X(v) - CX) > 32) txt(g, X(v), yb + 22, "dial-label", "middle", v);
+  }
+  for (const [e, x, w] of [[0, RX0, X(0) - RX0], [end, X(end), RX1 - X(end)]])   // beyond the travel
+    if (w > 0 && w <= RX1 - RX0) el("rect", { x, y: RY, width: w, height: RH, fill: "var(--bad)", opacity: .15 }, g);
+  // where the memories put the radio's frequency
+  const land = landingFor(radioKhz());
+  if (land && Math.abs(land.steps - cur) <= zoom) {
+    const x = X(land.steps);
+    el("path", { d: `M ${x} ${yb - 9} l 7 7 l -7 7 l -7 -7 z`, fill: "var(--amber)" }, g);
+  }
+  // memories: pins, labels on two levels so neighbours do not collide
+  const inView = S.mems.filter(m => Math.abs(m.steps - cur) <= zoom).sort((p, q) => p.steps - q.steps);
+  const labels = [], lastX = [-99, -99], gapX = innerWidth <= 560 ? 46 : 40;
+  for (const m of inView) {
+    const x = X(m.steps), lv = x - lastX[0] >= gapX ? 0 : x - lastX[1] >= gapX ? 1 : -1;
+    const y = RY + (lv === 1 ? 33 : 17);
+    const ln = el("line", { x1: x, x2: x, y1: lv < 0 ? yb - 10 : y + 4, y2: yb, stroke: bandOf(m.khz)[3], "stroke-width": 3, "stroke-linecap": "round" }, g);
+    el("title", {}, ln).textContent = m.khz + " kHz · " + m.steps + " steps";
+    if (lv < 0) continue;
+    lastX[lv] = x;
+    labels.push([Math.max(RX0 + 20, Math.min(RX1 - 20, x)), y, m.khz]);
+  }
+  for (const [x, y, k] of labels) txt(g, x, y, "zoom-label", "middle", k);   // above all pins
+  // the motor
+  el("line", { x1: CX, x2: CX, y1: RY, y2: RY + RH, stroke: "var(--accent)", "stroke-width": 2, opacity: .8 }, g);
+  el("path", { d: `M ${CX - 8} ${RY + RH} L ${CX + 8} ${RY + RH} L ${CX} ${RY + RH - 11} Z`, fill: "var(--accent)" }, g);
+  // what lies just outside the close-up
+  const below = S.mems.filter(m => m.steps < cur - zoom).sort((p, q) => q.steps - p.steps)[0];
+  const above = S.mems.filter(m => m.steps > cur + zoom).sort((p, q) => p.steps - q.steps)[0];
+  $("offL").textContent = below ? `◂ ${below.khz} · −${Math.round(cur - below.steps)}` : "";
+  $("offR").textContent = above ? `${above.khz} · +${Math.round(above.steps - cur)} ▸` : "";
+  $("zoomTitle").textContent = `CLOSE-UP  ·  ${zoom} STEPS EACH SIDE OF THE MOTOR`;
 }
 function renderDial() {
   const c = S.ctrl; if (!c) return;
   const end = c.endstopSteps || 22200;
   if (!dialBuilt || end !== dialEnd) buildDial(end);
-  // outer memory ticks (rebuilt only when memories change)
   const key = S.mems.map(m => m.khz + ":" + m.steps).join(",");
   if (key !== dialMemKey) {
     const g = $("memTicks"); g.innerHTML = "";
     for (const m of S.mems) {
-      const a = ang(m.steps, end), [x1, y1] = polar(R + 6, a), [x2, y2] = polar(R + 20, a);
+      const a = ang(m.steps, end), [x1, y1] = polar(R + 9, a), [x2, y2] = polar(R + 22, a);
       const ln = el("line", { x1, y1, x2, y2, stroke: bandOf(m.khz)[3], "stroke-width": 2.5, "stroke-linecap": "round" }, g);
       el("title", {}, ln).textContent = m.khz + " kHz · " + m.steps + " steps";
     }
     dialMemKey = key;
   }
-  const cur = c.currentSteps;
-  $("needle").style.transform = `rotate(${ang(cur, end)}deg)`;
-  $("needle").style.transformOrigin = `${CX}px ${CY}px`;
-  const tn = $("targetNeedle");
-  tn.style.transformOrigin = `${CX}px ${CY}px`;
-  tn.style.transform = `rotate(${ang(c.targetSteps, end)}deg)`;
-  tn.setAttribute("opacity", c.moving && c.targetSteps !== cur ? 1 : 0);
-  $("dialSteps").textContent = cur;
-  $("dialSub2").textContent = c.moving ? "→ " + c.targetSteps : fmt(pF(cur), 1) + " pF";
-  // inner zoom ring: one persistent element per memory, moved with a transition
-  const zg = $("zoomTicks");
-  const seen = new Set();
-  const near = S.mems.filter(m => Math.abs(m.steps - cur) <= ZOOM * 1.2)
-                     .sort((a, b) => Math.abs(a.steps - cur) - Math.abs(b.steps - cur));
-  near.forEach((m, i) => {
-    const id = "z" + m.khz; seen.add(id); seen.add(id + "l");
-    let t = document.getElementById(id), lb = document.getElementById(id + "l");
-    if (!t) {
-      // the tick rotates with the ring; its label only translates, so it stays upright
-      t = el("g", { id, class: "tick" }, zg);
-      t.style.transformOrigin = `${CX}px ${CY}px`;
-      el("line", { x1: CX + RZ - 8, y1: CY, x2: CX + RZ + 8, y2: CY, stroke: bandOf(m.khz)[3], "stroke-width": 3, "stroke-linecap": "round" }, t);
-      lb = el("text", { id: id + "l", x: 0, y: 3.5, "text-anchor": "middle", class: "tick zoom-label", fill: bandOf(m.khz)[3] }, zg);
-      lb.textContent = m.khz;
-    }
-    const a = 270 + 135 * (m.steps - cur) / ZOOM;
-    const [lx, ly] = polar(RZ - 24, a);
-    t.style.transform = `rotate(${a}deg)`;
-    lb.style.transform = `translate(${lx}px, ${ly}px)`;
-    const vis = Math.abs(m.steps - cur) <= ZOOM && i < 8 ? 1 : 0;
-    t.style.opacity = vis; lb.style.opacity = vis;
-  });
-  [...zg.children].forEach(ch => { if (!seen.has(ch.id)) ch.remove(); });
-  const nearest = near[0];
-  $("dialSub").textContent = nearest ? "nearest memory " + nearest.khz + " kHz (" + (nearest.steps - cur >= 0 ? "+" : "") + (nearest.steps - cur) + ")" : "";
+  const cur = c.currentSteps, tm = $("targetMark"), ta = ang(c.targetSteps, end);
+  const [tx1, ty1] = polar(R - 10, ta), [tx2, ty2] = polar(R + 10, ta);
+  for (const [k, v] of Object.entries({ x1: tx1, y1: ty1, x2: tx2, y2: ty2, opacity: c.moving && c.targetSteps !== cur ? 1 : 0 })) tm.setAttribute(k, v);
+  $("dialSub2").textContent = c.moving && c.targetSteps !== cur ? "→ " + c.targetSteps : fmt(pF(cur), 1) + " pF";
+  const near = S.mems.slice().sort((a, b) => Math.abs(a.steps - cur) - Math.abs(b.steps - cur))[0];
+  $("dialSub").textContent = near ? "nearest memory " + near.khz + " kHz (" + (near.steps - cur >= 0 ? "+" : "") + (near.steps - cur) + ")" : "";
+  document.querySelectorAll(".zoom-pick button").forEach(b => b.setAttribute("aria-pressed", +b.dataset.zoom === zoom));
+  // glide to the new position
+  cancelAnimationFrame(dispRaf);
+  const from = dispPos == null ? cur : dispPos, t0 = performance.now();
+  const still = from === cur || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (still) { dispPos = cur; drawDialAt(cur); return; }
+  const frame = t => {
+    const k = Math.min(1, Math.max(0, (t - t0) / 380)), e = 1 - Math.pow(1 - k, 3);
+    dispPos = k < 1 ? from + (cur - from) * e : cur;
+    drawDialAt(dispPos);
+    if (k < 1) dispRaf = requestAnimationFrame(frame);
+  };
+  dispRaf = requestAnimationFrame(frame);
 }
 
 // ── Tune chart ───────────────────────────────────────────────────────────
@@ -750,24 +904,26 @@ function renderMemories() {
   if (!list.length) { box.innerHTML = "<div class='empty'>No memories yet. Tune, then save the position.</div>"; return; }
   list.forEach(m => {
     const row = document.createElement("div");
-    row.className = "mem"; row.dataset.index = m.index; row.dataset.steps = m.steps;
+    row.className = "mem"; row.dataset.index = m.index; row.dataset.steps = m.steps; row.dataset.khz = m.khz;
     const f = flags.get(m.index);
-    row.innerHTML = `<span class="sw" style="background:${g.band[3]}"></span>
-      <span><span class="k">${m.khz}</span> <span class="s">kHz</span>${f ? `<span class="flag" title="Far from the band's trend line: may be stale">off trend ${f > 0 ? "+" : ""}${f}</span>` : ""}</span>
-      <span class="s">${m.steps}</span><span class="d"></span>
-      <button class="del" title="Delete ${m.khz} kHz" aria-label="Delete">✕</button>`;
-    row.onclick = e => { if (e.target.closest(".del")) return; selectMemory(m); };
+    row.innerHTML = `<button class="pick" title="Go to ${m.khz} kHz"><span class="sw" style="background:${g.band[3]}"></span>
+      <span class="k">${m.khz}</span><span class="s"><span class="p">${m.steps}</span> <span class="d"></span></span>${f ? `<span class="flag" title="Far from the band's trend line: may be stale">off trend ${f > 0 ? "+" : ""}${f}</span>` : ""}</button>
+      <button class="del" title="Delete ${m.khz} kHz" aria-label="Delete ${m.khz} kHz">✕</button>`;
+    row.querySelector(".pick").onclick = () => { if (!S.memEdit) selectMemory(m); };
     row.querySelector(".del").onclick = () => deleteMemory(m);
     box.appendChild(row);
   });
+  box.classList.toggle("editing", !!S.memEdit);
   markCurrentMemory();
 }
 function markCurrentMemory() {
   const c = S.ctrl; if (!c) return;
   document.querySelectorAll(".mem").forEach(r => {
     const s = +r.dataset.steps, d = s - c.currentSteps;
-    r.classList.toggle("current", +r.dataset.index === c.currentMemory && Math.abs(d) <= 3);
-    r.querySelector(".d").textContent = d === 0 ? "here" : (d > 0 ? "+" : "") + d;
+    r.classList.toggle("current", +r.dataset.index === c.currentMemory && Math.abs(+r.dataset.khz - radioKhz()) <= 50);
+    r.querySelector(".pick").setAttribute("aria-current", r.classList.contains("current"));
+    r.querySelector(".pick").disabled = c.tuning;
+    r.querySelector(".d").textContent = d === 0 ? "· here" : "· " + (d > 0 ? "+" : "−") + Math.abs(d);
   });
 }
 function renderMap(list, band, flags) {
@@ -849,12 +1005,12 @@ async function saveMemory() {
 }
 
 // settings drawer
-function openDrawer(open) { $("drawer").classList.toggle("show", open); $("scrim").classList.toggle("show", open); if (open) { loadSettings(); loadMotion(); syncAdjust(); } }
+function openDrawer(open) { $("drawer").classList.toggle("show", open); $("scrim").classList.toggle("show", open); if (open) { $("dangerZone").open = false; loadSettings(); loadMotion(); syncAdjust(); } }
 async function setSetting(body, label) { try { await put("/api/v1/settings", body); toast(label); loadSettings(); pollSoon(); } catch (e) { toast(e.message, "bad"); loadSettings(); } }
 async function loadMotion() {
-  try { S.motion = await api("/api/v1/motion"); $("motionInfo").textContent = `Motion profile: ${S.motion.maxSpeed} steps/s, ${S.motion.acceleration} steps/s² (default ${S.motion.defaults.maxSpeed}/${S.motion.defaults.acceleration})`; } catch (e) {}
+  try { S.motion = await api("/api/v1/motion"); $("motionInfo").textContent = `Motor speed (information only): ${S.motion.maxSpeed} steps/s, ${S.motion.acceleration} steps/s² (default ${S.motion.defaults.maxSpeed}/${S.motion.defaults.acceleration})`; } catch (e) {}
 }
-async function syncAdjust() { try { $("setAdjust").checked = (await api("/adjust/status")) == 1; } catch (e) {} }
+async function syncAdjust() { try { const on = (await api("/adjust/status")) == 1; $("setAdjust").checked = on; if (on) $("dangerZone").open = true; } catch (e) {} }
 async function formPost(path, data) {
   return api(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(data).toString() });
 }
@@ -864,20 +1020,32 @@ function wire() {
   $("tuneBtn").onclick = () => startTune(false);
   $("swrBtn").onclick = () => startTune(true);
   $("abortBtn").onclick = abortTune;
+  $("curveBtn").onclick = () => { clearTimeout(S.dockT); openCurve(!$("tuneCard").classList.contains("open")); };
+  $("editBtn").onclick = () => {
+    S.memEdit = !S.memEdit; $("editBtn").textContent = S.memEdit ? "Done" : "Delete…"; $("editBtn").setAttribute("aria-pressed", S.memEdit);
+    renderMemories();
+  };
+  document.querySelectorAll(".zoom-pick button").forEach(b => b.onclick = () => {
+    zoom = +b.dataset.zoom; try { localStorage.setItem("zoom", zoom); } catch (e) {}
+    renderDial();
+  });
+  new ResizeObserver(() => document.documentElement.style.setProperty("--dock", $("tuneCard").offsetHeight + "px")).observe($("tuneCard"));
   $("saveBtn").onclick = saveMemory;
   $("openSettings").onclick = () => openDrawer(true);
   $("closeSettings").onclick = () => openDrawer(false);
   $("scrim").onclick = () => openDrawer(false);
-  $("setRadio").onchange = e => setSetting({ wfwebActive: e.target.checked }, "Radio control " + (e.target.checked ? "on" : "off"));
-  $("setAuto").onchange = e => setSetting({ automaticMemorySelection: e.target.checked }, "Automatic memories " + (e.target.checked ? "on" : "off"));
-  $("setTuneSel").onchange = e => setSetting({ tuneOnSelect: e.target.checked }, "Tune after selection " + (e.target.checked ? "on" : "off"));
+  $("setRadio").onchange = e => setSetting({ wfwebActive: e.target.checked }, "Radio connection " + (e.target.checked ? "on" : "off"));
+  $("setAuto").onchange = e => setSetting({ automaticMemorySelection: e.target.checked }, "Follow the radio: " + (e.target.checked ? "on" : "off"));
+  $("followSw").onchange = e => setSetting({ automaticMemorySelection: e.target.checked }, "Follow the radio: " + (e.target.checked ? "on" : "off"));
+  $("setTuneSel").onchange = e => setSetting({ tuneOnSelect: e.target.checked }, "Tune after I select a memory: " + (e.target.checked ? "on" : "off"));
   $("setAdjust").onchange = async e => {
+    if (e.target.checked && !await confirmDlg("Start adjust mode?", "When you switch it off, wherever the motor is then takes the count it has now. If that is wrong, every memory will be wrong.", "Start")) return syncAdjust();
     try { await api("/adjust/" + (e.target.checked ? "set" : "unset")); toast(e.target.checked ? "Adjust mode: jog to the dip, then switch off to re-reference" : "Position re-referenced"); pollSoon(); }
     catch (err) { toast(err.message, "bad"); syncAdjust(); }
   };
   $("posBtn").onclick = async () => {
     const v = $("posInput").value; if (v === "") return;
-    if (!await confirmDlg("Set position?", `The counter will read ${v} at the capacitor's current position. Memories stay where they are.`, "Set")) return;
+    if (!await confirmDlg("Set position?", `The counter will read ${v} at the capacitor's current position. Memories keep their step numbers.`, "Set")) return;
     try { await formPost("/set_position", { position: v }); toast("Position set to " + v); pollSoon(); } catch (e) { toast(e.message, "bad"); }
   };
   $("endBtn").onclick = async () => {
