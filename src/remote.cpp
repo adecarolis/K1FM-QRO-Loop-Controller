@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include "automation.h"
 #include "menu.h"
+#include <Update.h>
 
 WebServer server(80);
 
@@ -601,6 +602,185 @@ void handleApiTuneAbort() {
     else apiJson(409, "{\"error\":\"no tune in progress\"}");
 }
 
+// ---------------------------------------------------------------------------
+// Firmware update over WiFi:  POST /api/v1/firmware
+//
+//   curl -F firmware=@.pio/build/esp32/firmware.bin http://<controller>/api/v1/firmware
+//   curl --data-binary @.pio/build/esp32/firmware.bin -H 'Content-Type: application/octet-stream' \
+//        http://<controller>/api/v1/firmware
+//
+// The body is a multipart upload (web page, tools/ota_upload.py) or the raw
+// image.  It is written to the inactive OTA slot and verified (header and
+// SHA-256) by Update.end(); the running firmware is untouched until then, so a
+// failed or interrupted upload changes nothing.  Refused while the motor is
+// energized, a tune runs or adjust mode is on: the restart must find the
+// position already saved and the radio unkeyed.  While the upload streams the
+// loop is blocked inside handleClient(), so nothing else can start a move,
+// and the restart happens inside the handler for the same reason.
+//
+// A RequestHandler subclass rather than server.on(uri, fn, uploadFn): with
+// server.on() the WebServer also calls uploadFn for any non-multipart POST
+// (as a "raw" body), where server.upload() is a null reference and crashes.
+// ---------------------------------------------------------------------------
+static String otaError;        // empty = OK so far
+static int    otaStatus = 0;   // HTTP code to answer when otaError is set
+static size_t otaBytes = 0;
+static bool   otaStarted = false;  // this request carried a body / file part
+static size_t otaLastShown = 0;
+
+static const char* otaBusyReason() {
+    if (tuneRunning()) return "tuning in progress";
+    if (adjusting) return "adjust mode is on";
+    if (stepper.isRunning() || digitalRead(STEPPER_ENABLE_PIN) == LOW) return "motor is moving";
+    return nullptr;
+}
+
+static void lcdTwoLines(const String& row1, const String& row2) {
+    lcd.clear();
+    lcd.print(row1);
+    lcd.setCursor(0, 1);
+    lcd.print(row2);
+}
+
+static void restoreTuningScreen() {
+    lcd.clear();
+    printStepperPosition();
+    printCapacity();
+    printFrequency(currentFrequency);
+    printSelectedMemory(currentMemoryIndex);
+}
+
+static void otaFail(int status, const String& error) {
+    if (otaError.length()) return;  // keep the first error
+    otaStatus = status;
+    otaError = error;
+    Serial.println("OTA: " + error);
+    if (Update.isRunning()) Update.abort();
+}
+
+static void otaStart() {
+    otaError = "";
+    otaStatus = 0;
+    otaBytes = 0;
+    otaLastShown = 0;
+    otaStarted = true;
+    const char* busy = otaBusyReason();
+    if (busy) { otaFail(409, busy); return; }
+    cancelPendingTune();
+    Serial.println("OTA: receiving firmware");
+    lcdTwoLines("FIRMWARE UPDATE", "RECEIVING...");
+}
+
+static void otaWrite(uint8_t* buf, size_t len) {
+    if (otaError.length() || len == 0) return;
+    if (!Update.isRunning() && !Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+        otaFail(500, Update.errorString());
+        return;
+    }
+    if (Update.write(buf, len) != len) {
+        otaFail(400, String("not a valid firmware image (") + Update.errorString() + ")");
+        return;
+    }
+    otaBytes += len;
+    if (otaBytes - otaLastShown >= 32 * 1024) {
+        otaLastShown = otaBytes;
+        lcd.setCursor(0, 1);
+        lcd.print(String(otaBytes / 1024) + " KB          ");
+    }
+}
+
+static void otaEnd() {
+    if (otaError.length()) return;
+    if (otaBytes == 0) { otaFail(400, "no firmware in the request"); return; }
+    // Update.end(true) checks the image (magic, SHA-256) and marks the new
+    // slot bootable only if it is valid.
+    if (!Update.end(true)) otaFail(400, String("not a valid firmware image (") + Update.errorString() + ")");
+    else Serial.println("OTA: " + String(otaBytes) + " bytes written and verified");
+}
+
+// The client went away mid-upload: the WebServer drops the request without
+// calling handle(), so clean up here.
+static void otaAborted() {
+    otaStarted = false;
+    otaFail(400, "upload interrupted");
+    if (otaStatus != 409) restoreTuningScreen();
+}
+
+static void otaRespond() {
+    if (!otaStarted) {  // e.g. a multipart form without a file part
+        apiJson(400, "{\"error\":\"no firmware in the request\"}");
+        return;
+    }
+    otaStarted = false;
+    if (otaError.length()) {
+        String e = otaError; e.replace("\"", "'");
+        apiJson(otaStatus ? otaStatus : 500, "{\"error\":\"" + e + "\"}");
+        if (otaStatus != 409) {
+            lcdTwoLines("UPDATE FAILED", "OLD FW KEPT");
+            delay(2000);
+            restoreTuningScreen();
+        }
+        return;
+    }
+    apiJson(200, "{\"status\":\"OK\",\"restarting\":true}");
+    lcdTwoLines("FIRMWARE UPDATED", "RESTARTING...");
+    // Let the response reach the client, then restart without returning to
+    // the loop (which could start a move).
+    unsigned long t0 = millis();
+    while (millis() - t0 < 500) { server.client().flush(); delay(10); }
+    server.client().stop();
+    delay(200);
+    ESP.restart();
+}
+
+class FirmwareHandler : public RequestHandler {
+    static bool mine(const String& uri) { return uri == "/api/v1/firmware"; }
+public:
+    bool canHandle(HTTPMethod method, String uri) override { return method == HTTP_POST && mine(uri); }
+    bool canUpload(String uri) override { return mine(uri); }
+    bool canRaw(String uri) override { return mine(uri); }
+    bool handle(WebServer&, HTTPMethod method, String uri) override {
+        if (!canHandle(method, uri)) return false;
+        otaRespond();
+        return true;
+    }
+    void upload(WebServer&, String uri, HTTPUpload& up) override {
+        if (!mine(uri)) return;
+        switch (up.status) {
+            case UPLOAD_FILE_START:   otaStart(); break;
+            case UPLOAD_FILE_WRITE:   otaWrite(up.buf, up.currentSize); break;
+            case UPLOAD_FILE_END:     otaEnd(); break;
+            case UPLOAD_FILE_ABORTED: otaAborted(); break;
+        }
+    }
+    void raw(WebServer&, String uri, HTTPRaw& r) override {
+        if (!mine(uri)) return;
+        switch (r.status) {
+            case RAW_START:   otaStart(); break;
+            case RAW_WRITE:   otaWrite(r.buf, r.currentSize); break;
+            case RAW_END:     otaEnd(); break;
+            case RAW_ABORTED: otaAborted(); break;
+        }
+    }
+};
+
+// Why the controller last started (after an OTA update: "software").
+static const char* resetReasonName() {
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON:  return "power-on";
+        case ESP_RST_EXT:      return "external";
+        case ESP_RST_SW:       return "software";
+        case ESP_RST_PANIC:    return "crash";
+        case ESP_RST_INT_WDT:  return "interrupt watchdog";
+        case ESP_RST_TASK_WDT: return "task watchdog";
+        case ESP_RST_WDT:      return "watchdog";
+        case ESP_RST_BROWNOUT: return "brownout";
+        case ESP_RST_DEEPSLEEP:return "deep sleep";
+        case ESP_RST_SDIO:     return "sdio";
+        default:               return "unknown";
+    }
+}
+
 // GET /api/v1/info  — static facts for the page
 void handleApiInfo() {
     bool ap = WiFi.getMode() & WIFI_MODE_AP;
@@ -616,6 +796,10 @@ void handleApiInfo() {
     json += ",\"emulator\":false";
     #endif
     json += ",\"uptimeS\":" + String(millis() / 1000);
+    json += ",\"sketchBytes\":" + String(ESP.getSketchSize());
+    json += ",\"otaMaxBytes\":" + String(ESP.getFreeSketchSpace());
+    json += ",\"built\":\"" __DATE__ " " __TIME__ "\"";
+    json += ",\"resetReason\":\"" + String(resetReasonName()) + "\"";
     json += "}";
     apiJson(200, json);
 }
@@ -771,6 +955,7 @@ void setupWebServer() {
     server.on("/api/v1/tune/abort",                         HTTP_POST,   handleApiTuneAbort);
     server.on("/api/v1/info",                               HTTP_GET,    handleApiInfo);
     server.on("/api/v1/swr",                                HTTP_POST,   handleApiSwr);
+    server.addHandler(new FirmwareHandler());                // POST /api/v1/firmware
 
     server.on("/", sendHtml);
 

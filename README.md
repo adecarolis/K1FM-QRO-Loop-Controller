@@ -119,6 +119,19 @@ The controller exposes a REST API at `/api/v1/`. All endpoints return JSON.
 | POST | `/api/v1/step/{dir}/{n}` | Step motor ±n steps (`dir`: `up` or `down`) |
 | POST | `/api/v1/tune` | Run auto-tune sequence |
 | POST | `/api/v1/swr` | Measure SWR without tuning |
+| GET | `/api/v1/info` | Version, build date, network, OTA slot size |
+| POST | `/api/v1/firmware` | Install a firmware image (multipart field `firmware`), then restart |
+
+## Firmware updates over WiFi
+
+The first install needs USB (`pio run -t upload`). After that, any of these works:
+
+- **Web page:** Settings → *Do not touch* → *Update firmware…*, then pick `.pio/build/esp32/firmware.bin`.
+- **PlatformIO:** `pio run -e ota -t upload --upload-port <controller-ip>`
+- **Script:** `python3 tools/ota_upload.py <controller-ip>` sends the last `pio run` build, waits for the restart and prints the new version.
+- **curl:** `curl -F firmware=@.pio/build/esp32/firmware.bin http://<controller-ip>/api/v1/firmware`
+
+The new image goes into the spare flash slot and is verified (checksum and SHA-256) before the controller switches to it, so a bad or interrupted upload leaves the running firmware alone. Updates are refused while the motor is energized, a tune runs or adjust mode is on, so the restart always finds the position saved and the radio unkeyed. Memories and settings are kept. There is no automatic rollback: if a new build crashes at boot, reflash over USB. There is no password either, so anyone on the LAN who can open the page can flash it.
 
 ## Planned Improvements
 

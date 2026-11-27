@@ -235,6 +235,9 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .danger-zone .btn.danger:hover { background: #a61e1e; }
 .danger-zone .row > div:first-child, .danger-zone .field label { color: var(--dz); }
 .danger-zone .row p { color: var(--muted); }
+.fw-progress { position: relative; margin-top: 12px; height: 26px; border: 1px solid rgba(255,75,75,.5); border-radius: 8px; overflow: hidden; }
+.fw-progress > div { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(255,75,75,.25); transition: width .2s; }
+.fw-progress > span { position: relative; display: block; line-height: 26px; padding: 0 10px; font-size: 13px; }
 .help b, .row p b { color: var(--text); font-weight: 600; }
 .switch { position: relative; width: 44px; height: 26px; flex: none; }
 .switch input { opacity: 0; width: 0; height: 0; }
@@ -405,6 +408,10 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
     <div class="btns"><button class="btn danger" id="urlBtn">Save address</button></div>
     <p class="help" style="margin-top:14px">Disconnect makes the controller leave this network and start its own ("K1FM Loop Controller") so you can choose another. This page stops working until then.</p>
     <div class="btns"><button class="btn danger" id="discBtn">Disconnect WiFi</button></div>
+    <h3>Firmware update</h3>
+    <p class="help">Installs a new firmware file (<b>firmware.bin</b>, from <code>.pio/build/esp32/</code>) over WiFi. The controller checks the file before switching to it and keeps the old firmware if anything goes wrong. It then restarts, which takes about 10 seconds. Memories and settings are kept. Not possible while the motor moves or a tune runs. <span id="fwInfo"></span></p>
+    <div class="btns"><button class="btn danger" id="fwBtn">Update firmware…</button><input type="file" id="fwFile" accept=".bin,application/octet-stream" hidden></div>
+    <div class="fw-progress" id="fwProg" hidden><div id="fwBar"></div><span id="fwText"></span></div>
   </details>
 </aside>
 
@@ -1015,6 +1022,45 @@ async function formPost(path, data) {
   return api(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(data).toString() });
 }
 
+// firmware update: XHR for upload progress, then wait for the restart
+function uploadFirmware(f) {
+  const prog = $("fwProg"), bar = $("fwBar"), txt = $("fwText"), btn = $("fwBtn");
+  const show = (pct, msg) => { prog.hidden = false; bar.style.width = pct + "%"; txt.textContent = msg; };
+  btn.disabled = true;
+  const oldUptime = S.info ? S.info.uptimeS : 0;
+  const fd = new FormData(); fd.append("firmware", f, f.name);
+  const x = new XMLHttpRequest();
+  x.open("POST", "/api/v1/firmware");
+  x.timeout = 120000;
+  x.upload.onprogress = ev => { if (ev.lengthComputable) show(Math.round(ev.loaded * 100 / ev.total), `Sending ${Math.round(ev.loaded / 1024)} / ${Math.round(ev.total / 1024)} KB`); };
+  x.upload.onload = () => show(100, "Checking the file…");
+  const fail = msg => { btn.disabled = false; show(0, "Not installed: " + msg); toast("Firmware not installed: " + msg, "bad"); };
+  x.onerror = () => fail("connection lost");
+  x.ontimeout = () => fail("no answer");
+  x.onload = () => {
+    let body = {}; try { body = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status !== 200) return fail(body.error || ("HTTP " + x.status));
+    show(100, "Installed. Restarting…");
+    const t0 = Date.now();
+    const wait = async () => {
+      try {
+        const info = await api("/api/v1/info", { timeout: 2000 });
+        if (info.uptimeS < 60 || info.uptimeS < oldUptime) {
+          show(100, `Done: version ${info.version}. Reloading the page…`);
+          toast("Firmware updated to " + info.version);
+          setTimeout(() => location.reload(), 1500);
+          return;
+        }
+      } catch (e) {}
+      if (Date.now() - t0 > 60000) { btn.disabled = false; show(100, "The controller has not come back after 60 s. Check its display."); return; }
+      setTimeout(wait, 1500);
+    };
+    setTimeout(wait, 3000);
+  };
+  show(0, "Sending…");
+  x.send(fd);
+}
+
 function wire() {
   document.querySelectorAll(".jog .btn").forEach(b => b.onclick = () => jog(+b.dataset.step));
   $("tuneBtn").onclick = () => startTune(false);
@@ -1066,6 +1112,16 @@ function wire() {
     a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
     a.download = "k1fm-loop-memories-" + new Date().toISOString().slice(0, 10) + ".json"; a.click();
   };
+  $("fwBtn").onclick = () => $("fwFile").click();
+  $("fwFile").onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    const head = new Uint8Array(await f.slice(0, 1).arrayBuffer());
+    if (head[0] !== 0xE9) { toast(f.name + " is not an ESP32 firmware file", "bad"); return; }
+    if (S.info && S.info.otaMaxBytes && f.size > S.info.otaMaxBytes) { toast(`${f.name} is too large (${Math.round(f.size / 1024)} KB, room for ${Math.round(S.info.otaMaxBytes / 1024)} KB)`, "bad"); return; }
+    if (busy()) { toast("Wait until the motor stops and no tune is running", "bad"); return; }
+    if (!await confirmDlg("Update firmware?", `Install ${f.name} (${Math.round(f.size / 1024)} KB), replacing version ${S.info ? S.info.version : "?"}. The controller restarts afterwards. Don't close this page until it says it is done.`, "Update")) return;
+    uploadFirmware(f);
+  };
   $("importBtn").onclick = () => $("importFile").click();
   $("importFile").onchange = async e => {
     const f = e.target.files[0]; e.target.value = ""; if (!f) return;
@@ -1097,6 +1153,7 @@ async function init() {
   if (S.info) {
     $("footer").textContent = `K1FM QRO Loop Controller ${S.info.version} · ${S.info.ip}`;
     $("netInfo").textContent = `SSID ${S.info.ssid || "–"} · IP ${S.info.ip} · up ${Math.round(S.info.uptimeS / 60)} min`;
+    $("fwInfo").textContent = `Running version ${S.info.version}` + (S.info.built ? `, built ${S.info.built}` : "") + ".";
     $("emuBanner").classList.toggle("show", S.info.emulator);
     if (S.info.apMode) { $("apCard").hidden = false; $("apSsid").value = S.info.ssid; $("apUrl").value = S.info.wfwebUrl; }
   }
