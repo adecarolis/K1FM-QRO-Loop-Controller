@@ -82,7 +82,7 @@ MENU_SCREEN(mainScreen, mainItems,
     ITEM_COMMAND("Measure SWR", []() {
       if (!wfwebActive) {
         menu.hide();
-        showMessage("RIG CONTROL", "NOT ACTIVE");
+        showMessage("RADIO CONTROL", "IS OFF: SETTINGS");
         menu.show();
         return;
       }
@@ -93,7 +93,7 @@ MENU_SCREEN(mainScreen, mainItems,
     ITEM_COMMAND("Auto Tune", []() {
       if (!wfwebActive) {
         menu.hide();
-        showMessage("RIG CONTROL", "NOT ACTIVE");
+        showMessage("RADIO CONTROL", "IS OFF: SETTINGS");
         menu.show();
         return;
       }

@@ -292,7 +292,7 @@ void handleSetPosition() {
     String newPosition = server.arg("position");
     int positionValue = newPosition.toInt();
     if (newPosition.isEmpty() || positionValue < 0 || (stepper_endstop_steps > 0 && positionValue > stepper_endstop_steps)) {
-      server.send(400, "text/plain", "Invalid position value");
+      server.send(400, "text/plain", "Position must be between 0 and the endstop");
       return;
     }
     stepper.setCurrentPosition(positionValue);
@@ -587,7 +587,7 @@ void handleApiSetMotion() {
 void handleApiTune() {
     if (refuseWhileTuning()) return;
     if (!wfwebActive) {
-        apiJson(400, "{\"error\":\"Radio control not active\"}");
+        apiJson(400, "{\"error\":\"The radio connection is off. Turn on Connect to the radio in Settings\"}");
         return;
     }
     bool save = server.arg("save") != "0";
@@ -808,7 +808,7 @@ void handleApiInfo() {
 void handleApiSwr() {
     if (refuseWhileTuning()) return;
     if (!wfwebActive) {
-        apiJson(400, "{\"error\":\"Radio control not active\"}");
+        apiJson(400, "{\"error\":\"The radio connection is off. Turn on Connect to the radio in Settings\"}");
         return;
     }
     requestTune(true, false, false, 0);
