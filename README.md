@@ -16,14 +16,16 @@ This controller enables the construction of a relatively inexpensive **Magnetic 
   - Up to 50 memory slots, automatically sorted by frequency
   - Auto-save after successful tuning (the memory at that frequency is updated or created; others are never touched)
   - Automatic memory selection by frequency
-- **Automation features (requires [wfview](https://wfview.org)):**
-  - Automatic antenna tuning with adaptive hill-climb algorithm
+- **Automation features (requires [wfweb](https://github.com/adecarolis/wfweb)):**
+  - Automatic antenna tuning: one low-power carrier while the capacitor sweeps through the SWR dip
   - Automatic motor positioning for non-memorised frequencies (interpolation)
-  - Automatic memory selection when changing frequency on the radio
+  - The motor follows the radio when you change frequency
+  - Optional tune right after a memory is selected
 - **Dynamic configuration:**
   - Set endstop and motor position via the web interface
-  - Configure WiFi and wfview settings without modifying source code
+  - Configure WiFi and the wfweb address without modifying source code
 - **REST API v1** for external integration and scripting
+- **Firmware updates over WiFi**
 
 ## Hardware
 
@@ -59,7 +61,7 @@ Apart from these modifications, everything else is the same. This ensures a **we
 
 ## Software
 
-**Software has been rewritten from scratch**. Rotation is now handled by the AccelStepper library which allows faster speeds and controlled acceleration/deceleration of the stepper. The biggest additions are the **web interface**, the improved **memory management**, the **automation features**, and the **REST API**.
+**Software has been rewritten from scratch**. Rotation is handled by the FastAccelStepper library, which generates the step pulses in ESP32 hardware with controlled acceleration and deceleration, so the motor keeps moving smoothly while the controller serves the web page or talks to the radio. The biggest additions are the **web interface**, the improved **memory management**, the **automation features**, and the **REST API**.
 
 The entire project can be **emulated online** using [Wokwi](https://wokwi.com/projects/423139990419467265). However, note that the free Wokwi version does not support the web interface, nor the automation features.
 
@@ -69,7 +71,7 @@ Below is a screenshot of the web interface:
 
 ## Configuration
 
-When powered on, the controller will start in Access Point mode. Connect to the *K1FM Loop Controller* Wi-Fi network and navigate to **192.168.4.1** in your browser to access the control interface. From there, you can operate the antenna directly. Additionally, you can configure the controller to connect to your home Wi-Fi and set up the wfview server parameters, enabling the automation features.
+When powered on, the controller will start in Access Point mode. Connect to the *K1FM Loop Controller* Wi-Fi network and navigate to **192.168.4.1** in your browser to access the control interface. From there, you can operate the antenna directly. Additionally, you can configure the controller to connect to your home Wi-Fi and set the wfweb address, enabling the automation features.
 
 Once the Wi-Fi parameters are configured, the controller will automatically connect to your home Wi-Fi network on subsequent power-ups, bypassing Access Point mode.
 
@@ -77,28 +79,32 @@ Once the Wi-Fi parameters are configured, the controller will automatically conn
 
 You must set your capacitor's endstop using the LCD menu or the web interface before using the controller. This is critical — accidentally rotating the shaft past either endstop could irreversibly damage a vacuum capacitor.
 
-### wfview Integration
+### wfweb Integration
 
-Automation features require [wfview](https://wfview.org) running on a computer connected to your radio. Configure the wfview server URL in the web interface (e.g. `http://radio.local:8081/api/v1/radio`) and enable **Radio Control** in the LCD menu or via the API.
+Automation features require [wfweb](https://github.com/adecarolis/wfweb) running on a computer connected to your radio. The controller uses its REST API over plain HTTP on port 8081. Set the wfweb address in the web interface (e.g. `http://radio.local:8081/api/v1/radio`), then turn on **Connect to the radio** in the web page's settings (**RadioContr** in the LCD menu).
 
-When Radio Control is enabled the controller:
+Tuning has to key the radio, so wfweb must accept REST commands. In wfweb's Shared Station mode (`--shared`) the radio is read-only over REST and tuning will not work.
+
+When radio control is on the controller:
 - Polls the radio's current frequency every 300 ms
-- Moves the motor to the matching memory position when the frequency matches a saved memory (if **Automatic Memory Selection** is also enabled)
-- Interpolates a motor position from bracketing memories for frequencies not in memory (with a 50 kHz hysteresis to avoid chasing VFO changes while scanning)
+- With **Follow the radio** on (**AutoMemory** in the LCD menu), moves the motor once the VFO has rested on a new frequency for 0.6 s: to the memory at exactly that frequency, otherwise to a position interpolated between the neighbouring memories (within 1 MHz each side), otherwise to the nearest memory within 50 kHz
+- Only moves when the expected position has changed by more than a few steps, so small VFO changes keep a tuned or hand-made correction, and never moves while the radio is transmitting
+- Sets the radio to a memory's frequency whenever you select that memory (web page, buttons or API)
+- With **Tune after I select a memory** on, also runs a tune after each selection. This transmits; with it off, selecting a memory never transmits
 
 ## Tuning Algorithm
 
-The auto-tune function (`Tune` button or `POST /api/v1/tune`) uses a three-phase adaptive hill-climb:
+A tune (web page, LCD menu **Auto Tune**, memory selection or `POST /api/v1/tune`) works the way an operator tunes by hand: one low-power carrier, turning the capacitor through the dip while watching SWR.
 
-1. **Pre-position** — jump to the nearest saved memory within ±50 kHz as a starting hint. If none exists, linearly interpolate from the closest memories above and below within ±1 MHz. Magnetic loop positions drift daily with weather, so this is a hint only.
+1. **Measure first.** The radio is switched to FM at about 4 W and keyed, and SWR is read where the motor already is. At 1.10 or better the antenna is already tuned and the tune ends there, after about a second of carrier.
+2. **Pre-position.** Otherwise, unless SWR shows the motor is already on the side of the dip, it moves to the memory or interpolated position. Magnetic loop positions drift with weather and the drive has some mechanical give, so this is a starting point only.
+3. **Sweep.** The capacitor sweeps up and then down through a window around that point while SWR is sampled. The IC-7300 meter reads a flat 1.00 across the bottom of the dip, so the centre is taken halfway between the points where SWR crosses the same level on each side. Averaging the up and down sweeps cancels the meter lag and gear backlash.
+4. **Search, if needed.** If the dip is not inside the window (a misleading memory), the tuner turns towards lower SWR, stops once SWR rises again past the dip, and sweeps there. The window width is learned per band from the last good tune, because the dip spans many more steps on 160 m than on 80 m.
+5. **Finish.** The motor approaches the centre from below, SWR is read once more, the radio is unkeyed and its mode and power are restored.
 
-2. **Coarse phase** (50-step probes) — explore both directions and follow the improving one until the minimum is bracketed.
+A tune is capped at 20 s of carrier. If the radio produces no RF power the tune aborts instead of mistaking it for a perfect match. The menu button or the web page's abort stops a tune at any time.
 
-3. **Medium phase** (10-step probes) — refine from the best coarse position.
-
-4. **Fine phase** (1-step probes) — lock in to the exact minimum.
-
-On success (SWR ≤ 1.2), the result is saved at exactly the tuned frequency: the memory at that frequency is updated, or a new one is created. Memories at other frequencies are never replaced or removed. **Failed tunes are never saved.**
+On success (SWR ≤ 1.2), the result is saved at exactly the tuned frequency: the memory at that frequency is updated, or a new one is created. Memories at other frequencies are never replaced or removed. **Failed tunes are never saved.** A tune that ended at the first measurement only saves if no memory exists at that frequency, or if the existing one is off by more than half the dip width; a good memory is left alone.
 
 ## REST API
 
@@ -117,8 +123,12 @@ The controller exposes a REST API at `/api/v1/`. All endpoints return JSON.
 | GET | `/api/v1/settings` | Export settings |
 | PUT | `/api/v1/settings` | Update settings |
 | POST | `/api/v1/step/{dir}/{n}` | Step motor ±n steps (`dir`: `up` or `down`) |
-| POST | `/api/v1/tune` | Run auto-tune sequence |
-| POST | `/api/v1/swr` | Measure SWR without tuning |
+| GET | `/api/v1/motion` | Current motor speed and acceleration |
+| PUT | `/api/v1/motion` | Change speed and acceleration until the next restart (for testing) |
+| POST | `/api/v1/tune` | Start a tune in the background (202). `?save=0` skips saving the result, `?preposition=0` starts from where the motor is |
+| GET | `/api/v1/tune/last` | State, outcome and raw SWR samples of the current or last tune |
+| POST | `/api/v1/tune/abort` | Abort a running tune |
+| POST | `/api/v1/swr` | Measure SWR without tuning (202, result in `/api/v1/tune/last`) |
 | GET | `/api/v1/info` | Version, build date, network, OTA slot size |
 | POST | `/api/v1/firmware` | Install a firmware image (multipart field `firmware`), then restart |
 
@@ -138,7 +148,8 @@ The new image goes into the spare flash slot and is verified (checksum and SHA-2
 - ~~Automatic memory selection~~ DONE
 - ~~Automatic antenna tuning~~ DONE
 - ~~Dynamic endstop configuration~~ DONE
-- ~~OTA configuration management (WiFi / wfview)~~ DONE
+- ~~OTA configuration management (WiFi / wfweb)~~ DONE
+- ~~Firmware updates over WiFi~~ DONE
 - ~~REST API~~ DONE
 - ~~Adaptive tuning algorithm with memory interpolation~~ DONE
 - Generalize capacitance calculation to support other capacitors
