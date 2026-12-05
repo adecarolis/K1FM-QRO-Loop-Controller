@@ -787,6 +787,8 @@ static const long     TRIM_SETTLED_STEPS      = 4;       // a stored shift or a 
 static const long     TRIM_SPEED_WINDOW       = 23;      // sweepCollect speed scale: 30 * 23/35 steps/s
 static const float    TRIM_CONFIRM_ABOVE_MIN  = 0.2f;    // accept the new centre up to this above the sweep's lowest SWR
 static const float    TRIM_MAX_CONFIRM_SWR    = 1.5f;    // ... but never above this
+static const long     TRIM_SETTLE_STEP        = 3;       // after the confirmation: follow a dip that is still rising in steps of this
+static const long     TRIM_SETTLE_MAX_STEPS   = 30;      // ... no further than this from the pass centre
 
 struct SweepSample {
     long  pos;
@@ -1690,7 +1692,37 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
                 float final = readMedian(limit);
                 if (tuneAbortRequested) break;
                 report("SWR " + String(final, 2) + at + " at " + String(centre));
-                if (final <= 0 || final > accept) { fail("SWR " + String(final, 2) + " at the new centre"); break; }
+                // From a colder start the antenna is still warming up after the
+                // pass (2026-12-05, 1840 kHz: the 4 W centre was 74 steps below
+                // the pass centre, and the dip rose about 10 more before the
+                // confirmation, which read 1.32).  The dip only moves up, and
+                // the motor arrived from below: follow it in small steps up for
+                // as long as SWR improves.
+                long settled = centre;
+                while (final > accept && centre < settled + TRIM_SETTLE_MAX_STEPS &&
+                       centre + TRIM_SETTLE_STEP <= (long)stepper_endstop_steps &&
+                       millis() < deadline && !tuneAbortRequested) {
+                    tuneMoveToPosition(centre + TRIM_SETTLE_STEP);
+                    tuneDelay(250);
+                    float next = readMedian(limit);
+                    if (next <= 0) { final = next; break; }
+                    if (next > final + 0.05f) {   // past the dip: one step back was better
+                        tuneMoveFromBelow(centre);
+                        break;
+                    }
+                    centre += TRIM_SETTLE_STEP;
+                    final = next;
+                }
+                if (tuneAbortRequested) break;
+                if (centre != settled) {
+                    c = centre;
+                    report("still warming up: followed the dip " + String(centre - settled) + " more steps, SWR "
+                           + String(final, 2) + " at " + String(centre));
+                }
+                // A position at power with a usable SWR is kept even when it
+                // misses the target: the 4 W centre is far worse at this power.
+                // Above TUNE_TARGET_SWR it is not saved as a memory.
+                if (final <= 0 || final > max(accept, TRIM_MAX_CONFIRM_SWR)) { fail("SWR " + String(final, 2) + " at the new centre"); break; }
                 tuneCentre = c;
                 bestPos = centre;
                 result = final;
