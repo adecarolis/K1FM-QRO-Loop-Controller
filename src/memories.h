@@ -94,10 +94,10 @@ long interpolatePositionByFrequency(uint32_t khz, uint32_t maxSpanKhz);
 // (landingFor in web/index.html).
 long positionForFrequency(uint32_t khz, const char **why = nullptr);
 
-// After a successful tune, persist the result at exactly khz: update the
-// memory at that frequency (averaging when within averageWithinSteps of it)
-// or add a new one.  Other frequencies are never replaced or removed.  Returns false if
-// the memory bank is full.
-bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps);
+// After a successful tune, persist the result if it is useful (see the rules
+// above the function).  `tol` is half the dip's width in steps.  `note` says
+// what was done, for the tune report.  Returns false only when the result
+// should have been stored and could not be.
+bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps, long tol, String &note);
 
 #endif

@@ -377,15 +377,116 @@ long positionForFrequency(uint32_t khz, const char **why) {
     return pos;
 }
 
-bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps) {
-    // A tune at khz is saved at khz: the memory at exactly that frequency is
-    // updated, or a new one is added.  Memories at other frequencies are
-    // never replaced (the previous version overwrote the nearest memory
-    // within 50 kHz, so a tune at 3557 turned the 3573 memory into 3557).
+// ── Saving a tuned result ────────────────────────────────────────────────────
+// Until 0.14 every tune at a frequency without a memory added one, so the
+// bank filled up with memories 1-2 kHz apart and then nothing could be saved
+// any more.  A memory is useful when it tells the motor something the others
+// do not.  `tol` is half the dip's width in steps: two positions closer than
+// that cannot be told apart on the air.
+//   1. A memory at exactly khz is updated.
+//   2. Otherwise, if the memories already give this position within tol
+//      (exact, interpolated or nearest), nothing is saved.
+//   3. Otherwise the result is added.
+//   4. Bank full: the memory its two neighbours predict best is dropped,
+//      because losing it changes the least.
+//   5. The result is also evidence about the memories within 50 kHz.  One is
+//      proven wrong when it is on the wrong side of the result (a higher
+//      frequency always needs more steps) by more than tol, or when it is
+//      less than half a dip away in frequency and more than 1.5 tol from
+//      where the result puts it.  One tune is not enough: the drive can be tens of steps off for
+//      minutes after a long move (160 m), and then the tune is the one that
+//      is wrong.  A memory is removed on its second strike, at least
+//      MEMORY_STRIKE_GAP_MS after the first; a tune that agrees with it
+//      clears the strike.  Strikes are kept in RAM only.
+
+static const unsigned long MEMORY_STRIKE_GAP_MS = 10UL * 60UL * 1000UL;
+struct MemoryStrike { uint32_t khz; unsigned long at; };
+static MemoryStrike strikes[MEMORY_MAX_SIZE];
+static int strikeCount = 0;
+
+static int findStrike(uint32_t khz) {
+    for (int i = 0; i < strikeCount; i++) if (strikes[i].khz == khz) return i;
+    return -1;
+}
+static void clearStrike(uint32_t khz) {
+    int i = findStrike(khz);
+    if (i >= 0) strikes[i] = strikes[--strikeCount];
+}
+// Forget strikes of memories that no longer exist (deleted or imported over).
+static void pruneStrikes() {
+    for (int i = 0; i < strikeCount; ) {
+        bool exists = false;
+        for (size_t j = 0; j < memoryArraySize; j++) if (memoryArray[j].khz == strikes[i].khz) { exists = true; break; }
+        if (exists) i++; else strikes[i] = strikes[--strikeCount];
+    }
+}
+
+static void removeMemoryAt(size_t i) {
+    for (size_t j = i; j + 1 < memoryArraySize; j++) memoryArray[j] = memoryArray[j + 1];
+    memoryArraySize--;
+    memoryArray[memoryArraySize].steps = 0;
+    memoryArray[memoryArraySize].khz = 0;
+}
+
+static void sortMemories() {
+    std::sort(memoryArray, memoryArray + memoryArraySize,
+              [](const StepData& a, const StepData& b) {
+                  if (a.khz == 0) return false;
+                  if (b.khz == 0) return true;
+                  return a.khz < b.khz;
+              });
+}
+
+// Steps per kHz around khz: the median slope between neighbouring memories
+// within 150 kHz (the median ignores a memory that is off).  0 if unknown.
+static float localStepsPerKhz(uint32_t khz) {
+    float slopes[MEMORY_MAX_SIZE];
+    int n = 0;
+    int prev = -1;
+    for (size_t i = 0; i < memoryArraySize; i++) {
+        long d = (long)memoryArray[i].khz - (long)khz;
+        if (labs(d) > 150) continue;
+        if (prev >= 0 && memoryArray[i].khz >= memoryArray[prev].khz + 2) {
+            float sl = (float)(memoryArray[i].steps - memoryArray[prev].steps)
+                     / (float)(memoryArray[i].khz - memoryArray[prev].khz);
+            if (sl > 0) slopes[n++] = sl;
+        }
+        prev = (int)i;
+    }
+    if (n < 3) return 0;
+    std::sort(slopes, slopes + n);
+    return slopes[n / 2];
+}
+
+// The memory that its two neighbours (within 1 MHz) predict best, except
+// `keepKhz`.  -1 if no memory has two such neighbours.
+static int mostPredictableMemory(uint32_t keepKhz) {
+    int best = -1;
+    float bestDev = 1e9f;
+    for (size_t i = 1; i + 1 < memoryArraySize; i++) {
+        const StepData &a = memoryArray[i - 1], &m = memoryArray[i], &b = memoryArray[i + 1];
+        if (m.khz == keepKhz || b.khz == a.khz) continue;
+        if (m.khz - a.khz > 1000 || b.khz - m.khz > 1000) continue;
+        float predicted = a.steps + (float)(m.khz - a.khz) / (float)(b.khz - a.khz) * (b.steps - a.steps);
+        float dev = fabsf(m.steps - predicted);
+        if (dev < bestDev) { bestDev = dev; best = (int)i; }
+    }
+    return best;
+}
+
+bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps, long tol, String &note) {
+    note = "";
+    auto say = [&](const String &text) { note += (note.length() ? "; " : "") + text; };
+    uint32_t selectedKhz = currentMemoryIndex < memoryArraySize ? memoryArray[currentMemoryIndex].khz : 0;
+    sortMemories();
+    pruneStrikes();
+    bool changed = false;
+
     int exact = -1;
     for (size_t i = 0; i < memoryArraySize; i++) {
         if (memoryArray[i].khz == khz) { exact = (int)i; break; }
     }
+    bool add = false;
     if (exact >= 0) {
         long old = memoryArray[exact].steps;
         if (labs(old - steps) <= averageWithinSteps) {
@@ -393,37 +494,96 @@ bool saveTunedMemory(long steps, uint32_t khz, long averageWithinSteps) {
             // converges instead of carrying whichever offset the last move had.
             steps = lroundf((old + steps) / 2.0f);
         }
-        #ifdef DEBUG
-        Serial.println("[tune] updating memory " + String(khz) + " kHz steps " + String(old)
-                       + " -> " + String(steps));
-        #endif
         memoryArray[exact].steps = steps;
+        clearStrike(khz);
+        changed = true;
+        say("memory " + String(khz) + " kHz updated: " + String(old) + " -> " + String(steps));
     } else {
-        if (memoryArraySize >= MEMORY_MAX_SIZE) {
-            Serial.println("[tune] memory full, " + String(khz) + " kHz not saved");
-            return false;
+        long predicted = positionForFrequency(khz, nullptr);
+        if (predicted >= 0 && labs(predicted - steps) <= tol) {
+            say("not saved: the memories already give " + String(predicted) + " for " + String(khz)
+                + " kHz, " + String(labs(predicted - steps)) + " steps away");
+        } else {
+            add = true;
         }
-        #ifdef DEBUG
-        Serial.println("[tune] saving new memory " + String(khz) + " kHz steps=" + String(steps));
-        #endif
+    }
+
+    // What this result says about the memories around it.
+    if (!positionUnsure) {
+        float slope = localStepsPerKhz(khz);
+        long nearKhz = slope > 0 ? constrain(lroundf(tol / slope), 1L, 50L) : 1;
+        unsigned long now = millis();
+        for (size_t i = 0; i < memoryArraySize; ) {
+            long dk = (long)memoryArray[i].khz - (long)khz;
+            if (dk == 0 || labs(dk) > 50) { i++; continue; }
+            long ds = memoryArray[i].steps - steps;
+            bool wrongSide = (dk > 0 && ds < -tol) || (dk < 0 && ds > tol);
+            // where this result puts that memory, when the slope is known or it is next door
+            bool comparable = slope > 0 || labs(dk) <= nearKhz;
+            float off = fabsf(ds - slope * dk);
+            // next door, "not where the result puts it" needs a margin: two good
+            // memories 1 kHz apart were 28 steps off each other at tol 25 (1835/1836)
+            bool wrong = wrongSide || (labs(dk) <= nearKhz && off > 1.5f * tol);
+            if (!wrong) {
+                if (comparable && off <= tol) clearStrike(memoryArray[i].khz);
+                i++;
+                continue;
+            }
+            String which = String(memoryArray[i].khz) + " kHz (" + String(memoryArray[i].steps) + ")";
+            int st = findStrike(memoryArray[i].khz);
+            if (st < 0) {
+                if (strikeCount < MEMORY_MAX_SIZE) strikes[strikeCount++] = { memoryArray[i].khz, now };
+                say(which + " looks wrong (1 of 2)");
+                i++;
+            } else if (now - strikes[st].at >= MEMORY_STRIKE_GAP_MS) {
+                say("removed " + which + ": proven wrong twice");
+                clearStrike(memoryArray[i].khz);
+                removeMemoryAt(i);
+                changed = true;
+            } else {
+                i++;   // same episode as the first strike: no new proof
+            }
+        }
+    }
+
+    if (add) {
+        if (memoryArraySize >= MEMORY_MAX_SIZE) {
+            int drop = mostPredictableMemory(khz);
+            if (drop < 0) {
+                say("memory full, result not saved");
+                if (changed) storeMemories();
+                return false;
+            }
+            say("memories full: dropped " + String(memoryArray[drop].khz) + " kHz ("
+                + String(memoryArray[drop].steps) + "), which its neighbours predict");
+            clearStrike(memoryArray[drop].khz);
+            removeMemoryAt(drop);
+        }
         memoryArray[memoryArraySize].steps = steps;
         memoryArray[memoryArraySize].khz   = khz;
         memoryArraySize++;
+        changed = true;
+        say("saved new memory " + String(khz) + " kHz at " + String(steps));
     }
+    if (!changed) return true;
 
     // Sort by frequency and point the current memory at the saved entry
-    std::sort(memoryArray, memoryArray + memoryArraySize,
-              [](const StepData& a, const StepData& b) {
-                  if (a.khz == 0) return false;
-                  if (b.khz == 0) return true;
-                  return a.khz < b.khz;
-              });
-    for (size_t i = 0; i < memoryArraySize; i++) {
-        if (memoryArray[i].khz == khz) {
-            currentMemoryIndex = (u_int16_t)i;
-            previewMemoryIndex = currentMemoryIndex;
-            break;
+    sortMemories();
+    if (exact >= 0 || add) {
+        for (size_t i = 0; i < memoryArraySize; i++) {
+            if (memoryArray[i].khz == khz) {
+                currentMemoryIndex = (u_int16_t)i;
+                previewMemoryIndex = currentMemoryIndex;
+                break;
+            }
         }
+    } else {
+        // a memory was removed: keep the selection on the same memory
+        u_int16_t idx = memoryArraySize ? memoryArraySize - 1 : 0;
+        for (size_t i = 0; i < memoryArraySize; i++) {
+            if (memoryArray[i].khz >= selectedKhz) { idx = (u_int16_t)i; break; }
+        }
+        currentMemoryIndex = previewMemoryIndex = idx;
     }
     storeMemories();
     return true;

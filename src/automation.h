@@ -49,6 +49,22 @@ void tune_loop();
 // Tune automatically after a memory is selected (persisted, default on).
 extern bool tuneOnSelect;
 
+// Loop tuning range (kHz): outside it tunes are refused and the motor does
+// not follow the radio.  Persisted; defaults 1300-6100.
+uint32_t tuneRangeLo();
+uint32_t tuneRangeHi();
+bool inTuneRange(uint32_t khz);
+bool setTuneRange(uint32_t loKhz, uint32_t hiKhz);
+// Highest power a tune ends with on a band, in watts on a 100 W radio
+// (4 = low-power sweep only).  Bands are the entries of TUNE_BANDS.
+extern const int TUNE_BANDS[];
+extern const int TUNE_BAND_COUNT;
+int  tunePowerWatts(int band);
+bool setTunePowerWatts(int band, int watts);
+// Steps the dip moves up on a warm antenna at that power, once the tuner has
+// measured it (false until then).  Cleared when the band's power changes.
+bool warmShiftKnown(int band, long &steps);
+
 // Automatic memory selection: what it last did and for which frequency.
 extern const char *autoState;
 extern uint32_t    autoKhz;

@@ -248,6 +248,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .field { display: grid; gap: 6px; margin: 10px 0; }
 .field label { font-size: 12px; color: var(--muted); }
 .field input { background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-family: var(--mono); }
+.row select { flex: none; background: var(--bg-2); color: var(--text); border: 1px solid rgba(255,75,75,.5); border-radius: 10px; padding: 9px 10px; font: inherit; }
 .field input:focus { outline: 2px solid var(--accent-dim); border-color: var(--accent); }
 .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 dialog { border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--panel); color: var(--text); padding: 20px; width: min(420px, 92vw); }
@@ -323,7 +324,7 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
       <section class="card" id="tuneCard" aria-label="Tune">
         <h2>Tune<span class="sub" id="tuneSub"></span></h2>
         <div class="tune-actions">
-          <button class="btn primary" id="tuneBtn" title="Tune the antenna for the radio's frequency. Transmits about 4 W for up to 20 seconds.">TUNE</button>
+          <button class="btn primary" id="tuneBtn" title="Tune the antenna for the radio's frequency. Transmits about 4 W for up to 20 seconds, then more on a band set to a higher tune power.">TUNE</button>
           <button class="btn danger" id="abortBtn" hidden>ABORT</button>
           <button class="btn" id="swrBtn" title="Measure SWR without tuning. Transmits about 4 W for about a second.">SWR</button>
         </div>
@@ -379,7 +380,7 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
   <h3>Radio</h3>
   <div class="row"><div>Connect to the radio<p>The controller reaches the radio through wfweb. It reads the frequency, sets it when you select a memory, and transmits to tune. <b>Off:</b> the controller never touches the radio. TUNE and SWR are disabled and Follow the radio is switched off.</p></div><label class="switch"><input type="checkbox" id="setRadio" aria-label="Connect to the radio"><span></span></label></div>
   <div class="row"><div>Follow the radio<p>When you change frequency on the radio, the motor moves to the position the memories give for it. It waits until the frequency settles and ignores changes too small to matter. <b>It never transmits:</b> press TUNE to finish. Switching this on also switches on Connect to the radio.</p></div><label class="switch"><input type="checkbox" id="setAuto" aria-label="Follow the radio"><span></span></label></div>
-  <div class="row"><div>Tune after I select a memory<p>Selecting a memory, here or with the controller's buttons, always sets the radio to its frequency and moves the motor. <b>On:</b> a tune follows, which <b>transmits</b> about 4 W for 1 to 20 seconds. <b>Off:</b> nothing is transmitted. Follow the radio never starts a tune.</p></div><label class="switch"><input type="checkbox" id="setTuneSel" aria-label="Tune after I select a memory"><span></span></label></div>
+  <div class="row"><div>Tune after I select a memory<p>Selecting a memory, here or with the controller's buttons, always sets the radio to its frequency and moves the motor. <b>On:</b> a tune follows, which <b>transmits</b> about 4 W for 1 to 20 seconds, then more on a band set to a higher tune power. <b>Off:</b> nothing is transmitted. Follow the radio never starts a tune.</p></div><label class="switch"><input type="checkbox" id="setTuneSel" aria-label="Tune after I select a memory"><span></span></label></div>
   <h3>Memory backup</h3>
   <p class="help">Downloads all memories as a file. To load a file back, use Import memories under Do not touch.</p>
   <div class="btns"><button class="btn" id="exportBtn">Export memories</button></div>
@@ -398,6 +399,16 @@ footer { color: var(--faint); font-size: 12px; margin-top: 18px; text-align: cen
     <div class="btns"><button class="btn danger" id="posBtn">Set position</button></div>
     <div class="field"><label for="endInput">Endstop (highest allowed position, in steps)</label><input id="endInput" type="number" min="1"><p class="help">There are no limit switches. The controller never sends the motor above this count or below 0. This is all that protects the capacitor: raise it only if you are sure there is travel left.</p></div>
     <div class="btns"><button class="btn danger" id="endBtn">Set endstop</button></div>
+
+    <h3>Tuning range</h3>
+    <p class="help">The frequencies this loop can be tuned to. Outside them TUNE is refused, so nothing is transmitted, and Follow the radio leaves the motor where it is. SWR still works everywhere.</p>
+    <div class="field"><label for="rangeLo">Lowest frequency (kHz)</label><input id="rangeLo" type="number" min="100" max="60000"></div>
+    <div class="field"><label for="rangeHi">Highest frequency (kHz)</label><input id="rangeHi" type="number" min="100" max="60000"></div>
+    <div class="btns"><button class="btn danger" id="rangeBtn">Save range</button></div>
+
+    <h3>Tune power per band</h3>
+    <p class="help">Every tune starts at about 4 W. On a band set higher than 4 W, the tune then <b>transmits once more at that power</b> for about 10 seconds (15 at most): the motor follows the antenna while it warms up, then finds where it is tuned. Use it on a band where the antenna is no longer tuned once you transmit at full power. Memories on such a band hold the warm position, so from cold SWR is high for the first seconds of a transmission. The tune never uses more power than the radio is set to. Watts are for a 100 W radio. <b>If the controller loses power or WiFi while it transmits, the radio stays keyed</b>: set the radio's own time-out timer.</p>
+    <div id="powerRows"></div>
 
     <h3>Replace memories</h3>
     <p class="help">Import <b>deletes every memory</b> and loads the ones from a file made with Export memories. Export first, so you can go back.</p>
@@ -543,6 +554,24 @@ async function loadSettings() {
   $("setRadio").checked = S.settings.wfwebActive; $("setAuto").checked = S.settings.automaticMemorySelection;
   $("setTuneSel").checked = S.settings.tuneOnSelect; $("urlInput").value = S.settings.wfwebUrl;
   $("endInput").value = S.settings.endstopSteps;
+  $("rangeLo").value = S.settings.tuneRangeLoKhz; $("rangeHi").value = S.settings.tuneRangeHiKhz;
+  renderPowerRows();
+}
+// The firmware's bands for tune settings: [name, first kHz, last kHz].
+const FW_BANDS = [[160, 0, 2499], [80, 2500, 4499], [60, 4500, 6499], [40, 6500, 8499], [30, 8500, 11999], [20, 12000, 15999], [0, 16000, 60000]];
+function renderPowerRows() {
+  const st = S.settings, lo = st.tuneRangeLoKhz, hi = st.tuneRangeHiKhz;
+  $("powerRows").innerHTML = FW_BANDS.filter(b => b[1] <= hi && b[2] >= lo).map(b => {
+    const from = Math.max(b[1], lo), to = Math.min(b[2], hi), w = st["tunePower" + b[0]];
+    const name = b[0] ? b[0] + " m band" : "Above 16000 kHz";
+    const opts = [4, 10, 25, 50, 100].map(v => `<option value="${v}"${v === w ? " selected" : ""}>${v === 4 ? "4 W only" : "up to " + v + " W"}</option>`).join("");
+    return `<div class="row"><div>${name}<p>${from} to ${to} kHz${w > 4 && st["warmShift" + b[0]] != null ? ". Warm antenna: about " + st["warmShift" + b[0]] + " steps higher" : ""}</p></div><select data-band="${b[0]}" aria-label="Tune power, ${name}">${opts}</select></div>`;
+  }).join("");
+  $("powerRows").querySelectorAll("select").forEach(sel => sel.onchange = async () => {
+    const v = +sel.value, band = sel.dataset.band, name = band === "0" ? "above 16000 kHz" : "the " + band + " m band";
+    if (v > 4 && !await confirmDlg("Tune with more power?", `Every tune on ${name} will also transmit up to ${v} W for about 10 seconds.`, "Use " + v + " W")) { loadSettings(); return; }
+    setSetting({ ["tunePower" + band]: v }, `Tune power on ${name}: ${v === 4 ? "4 W only" : "up to " + v + " W"}`);
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -630,6 +659,7 @@ function renderFollow() {
     : c.auto === "hold" ? `On: ${k} kHz is close to where the motor already is, not moved`
     : c.auto === "none" ? `On: no memory near ${k} kHz, so the motor was not moved. Press TUNE to create one`
     : c.auto === "tx" ? "On: waiting for the radio to stop transmitting"
+    : c.auto === "range" ? `On: ${k} kHz is outside the loop's tuning range, so the motor was not moved`
     : "On: the motor moves when you change frequency on the radio";
 }
 function radioKhz() { return S.radio.ok ? Math.round(S.radio.hz / 1000) : (S.ctrl ? S.ctrl.currentFrequency : 0); }
@@ -863,7 +893,7 @@ function renderTune() {
   if (t.state === "pending") parts.push("Waiting for the motor and the radio…");
   else if (t.state === "running") parts.push(down.length ? "Sweeping down" : up.length ? "Sweeping up" : "Transmitting");
   else {
-    const words = { ok: "Tuned", "already tuned": "Already tuned", measured: "Measured", none: "", "not found": "Not tuned: no SWR dip found", aborted: "Stopped by you", cancelled: "Cancelled before it started", "cancelled: radio control off": "Not started: the radio connection is off", "no rf": "Failed: the radio put out no power", "radio not ready": "Not started: the radio did not accept the tune settings. Nothing was transmitted", "check radio: ptt": "CHECK THE RADIO NOW: it may still be transmitting", "radio transmitting": "Not started: the radio was already transmitting", "radio unreachable": "Not started: no answer from wfweb" };
+    const words = { ok: "Tuned", "already tuned": "Already tuned", measured: "Measured", none: "", "not found": "Not tuned: no SWR dip found", aborted: "Stopped by you", cancelled: "Cancelled before it started", "cancelled: radio control off": "Not started: the radio connection is off", "no rf": "Failed: the radio put out no power", "radio not ready": "Not started: the radio did not accept the tune settings. Nothing was transmitted", "check radio: ptt": "CHECK THE RADIO NOW: it may still be transmitting", "radio transmitting": "Not started: the radio was already transmitting", "out of range": "Not started: the frequency is outside the loop's tuning range. Nothing was transmitted", "power step failed": "Tuned at lower power only: the last step up in power failed", "radio unreachable": "Not started: no answer from wfweb" };
     parts.push(t.outcome in words ? words[t.outcome] : t.outcome);
   }
   if (t.khz) parts.push("<b>" + t.khz + "</b> kHz");
@@ -908,7 +938,7 @@ function renderMemories() {
   const flags = trendFlags(list);
   renderMap(list, g ? g.band : GEN, flags);
   const box = $("memList"); box.innerHTML = "";
-  if (!list.length) { box.innerHTML = "<div class='empty'>No memories on this band yet. A successful tune saves one automatically.</div>"; return; }
+  if (!list.length) { box.innerHTML = "<div class='empty'>No memories on this band yet. A successful tune saves one automatically when it is needed.</div>"; return; }
   list.forEach(m => {
     const row = document.createElement("div");
     row.className = "mem"; row.dataset.index = m.index; row.dataset.steps = m.steps; row.dataset.khz = m.khz;
@@ -1099,6 +1129,11 @@ function wire() {
     const v = +$("endInput").value; if (!v) return;
     if (!await confirmDlg("Change endstop?", `The motor will be allowed to go up to ${v} steps. Driving the capacitor past its real limit can destroy it.`, "Set endstop")) return;
     setSetting({ endstopSteps: v }, "Endstop set to " + v);
+  };
+  $("rangeBtn").onclick = () => {
+    const lo = +$("rangeLo").value, hi = +$("rangeHi").value;
+    if (!(lo >= 100 && hi <= 60000 && lo < hi)) { toast("The range must be 100 to 60000 kHz, lowest below highest", "bad"); return; }
+    setSetting({ tuneRangeLoKhz: lo, tuneRangeHiKhz: hi }, `Tuning range: ${lo} to ${hi} kHz`);
   };
   $("urlBtn").onclick = () => setSetting({ wfwebUrl: $("urlInput").value.trim() }, "wfweb address saved");
   $("discBtn").onclick = async () => {

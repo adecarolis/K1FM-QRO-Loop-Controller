@@ -477,6 +477,14 @@ void handleApiGetSettings() {
     json += ",\"wfwebActive\":"          + String(wfwebActive ? "true" : "false");
     json += ",\"automaticMemorySelection\":" + String(automaticMemorySelection ? "true" : "false");
     json += ",\"tuneOnSelect\":" + String(tuneOnSelect ? "true" : "false");
+    json += ",\"tuneRangeLoKhz\":" + String(tuneRangeLo());
+    json += ",\"tuneRangeHiKhz\":" + String(tuneRangeHi());
+    for (int i = 0; i < TUNE_BAND_COUNT; i++)
+    {
+        long shift;
+        json += ",\"tunePower" + String(TUNE_BANDS[i]) + "\":" + String(tunePowerWatts(TUNE_BANDS[i]));
+        json += ",\"warmShift" + String(TUNE_BANDS[i]) + "\":" + (warmShiftKnown(TUNE_BANDS[i], shift) ? String(shift) : String("null"));
+    }
     json += "}";
     apiJson(200, json);
 }
@@ -489,6 +497,33 @@ void handleApiUpdateSettings() {
     if (body.isEmpty()) {
         apiJson(400, "{\"error\":\"Empty body\"}");
         return;
+    }
+    // Check the tuning settings first, so a bad value changes nothing.
+    float rangeLo = extractJsonFloat(body, "tuneRangeLoKhz"), rangeHi = extractJsonFloat(body, "tuneRangeHiKhz");
+    bool hasLo = body.indexOf("\"tuneRangeLoKhz\"") >= 0, hasHi = body.indexOf("\"tuneRangeHiKhz\"") >= 0;
+    if (hasLo || hasHi) {
+        uint32_t lo = hasLo ? (uint32_t)max(rangeLo, 0.0f) : tuneRangeLo();
+        uint32_t hi = hasHi ? (uint32_t)max(rangeHi, 0.0f) : tuneRangeHi();
+        if (lo < 100 || hi > 60000 || lo >= hi) {
+            apiJson(400, "{\"error\":\"Tuning range must be 100 to 60000 kHz, lowest below highest\"}");
+            return;
+        }
+    }
+    for (int i = 0; i < TUNE_BAND_COUNT; i++) {
+        String key = "tunePower" + String(TUNE_BANDS[i]);
+        if (body.indexOf("\"" + key + "\"") < 0) continue;
+        float w = extractJsonFloat(body, key);
+        if (w < 4 || w > 100) {
+            apiJson(400, "{\"error\":\"Tune power must be 4 to 100 W\"}");
+            return;
+        }
+    }
+    if (hasLo || hasHi)
+        setTuneRange(hasLo ? (uint32_t)rangeLo : tuneRangeLo(), hasHi ? (uint32_t)rangeHi : tuneRangeHi());
+    for (int i = 0; i < TUNE_BAND_COUNT; i++) {
+        String key = "tunePower" + String(TUNE_BANDS[i]);
+        if (body.indexOf("\"" + key + "\"") >= 0)
+            setTunePowerWatts(TUNE_BANDS[i], (int)lroundf(extractJsonFloat(body, key)));
     }
     float endstop = extractJsonFloat(body, "endstopSteps");
     if (endstop > 0) {

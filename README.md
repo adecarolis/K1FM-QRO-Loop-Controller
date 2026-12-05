@@ -102,9 +102,21 @@ A tune (web page, LCD menu **Auto Tune**, memory selection or `POST /api/v1/tune
 4. **Search, if needed.** If the dip is not inside the window (a misleading memory), the tuner turns towards lower SWR, stops once SWR rises again past the dip, and sweeps there. The window width is learned per band from the last good tune, because the dip spans many more steps on 160 m than on 80 m.
 5. **Finish.** The motor approaches the centre from below, SWR is read once more, the radio is unkeyed and its mode and power are restored.
 
-A tune is capped at 20 s of carrier. If the radio produces no RF power the tune aborts instead of mistaking it for a perfect match. The menu button or the web page's abort stops a tune at any time.
+**Power step (optional, per band).** On 160 m this loop's resonance drops within the first 3–4 seconds of full power (2.3 kHz at 1831 kHz, more lower in the band), then holds, and comes back in about two minutes. A 4 W tune is therefore not where the antenna sits while transmitting. A band's **tune power** (web page, *Do not touch*; 4 W by default) adds one carrier at that power after the 4 W tune, never above the power the radio is set to. For 4 seconds the motor follows the dip as the antenna warms (the dip only moves one way, so the motor steps up whenever SWR reaches 1.3), which keeps the radio at full power and the motor near the dip. Then, with the dip standing still, the motor goes down to the lower flank and makes one slow pass up through the dip (turning back at SWR 1.7), centres between the two flanks and confirms. This takes about 10 s of carrier and is capped at 15 s. Memories on such a band hold the warm position. If the step fails, the motor goes back to the 4 W centre and nothing is saved.
 
-On success (SWR ≤ 1.2), the result is saved at exactly the tuned frequency: the memory at that frequency is updated, or a new one is created. Memories at other frequencies are never replaced or removed. **Failed tunes are never saved.** A tune that ended at the first measurement only saves if no memory exists at that frequency, or if the existing one is off by more than half the dip width; a good memory is left alone.
+**Tuning range.** A tune is refused, without transmitting, outside the loop's tuning range (1300–6100 kHz by default, also under *Do not touch*), and Follow the radio does not move the motor there.
+
+The 4 W part of a tune is capped at 20 s of carrier. If the radio produces no RF power the tune aborts instead of mistaking it for a perfect match. The menu button or the web page's abort stops a tune at any time.
+
+On success (SWR ≤ 1.2), the result is saved only if it is useful. "Close" below means half the dip's width in steps: two positions closer than that cannot be told apart on the air.
+
+- A memory at exactly the tuned frequency is updated.
+- Otherwise, if the memories already give a close position for that frequency (by interpolation or the nearest memory), nothing is saved.
+- Otherwise a new memory is created.
+- When all 50 memories are used, the one its two neighbours predict best is dropped to make room.
+- A result is also evidence about the memories within 50 kHz. One is proven wrong when it is on the wrong side of the result (a higher frequency always needs more steps), or when it is less than half a dip away in frequency and clearly not where the result puts it. One tune is not enough, because the drive can be off for minutes after a long move: a memory is removed on its second strike, at least 10 minutes after the first, and a tune that agrees with it clears the strike. Strikes are forgotten at restart.
+
+**Failed tunes are never saved.** A tune that ended at the first measurement leaves a memory at that frequency alone unless it is off by more than half the dip width. The tune report (`GET /api/v1/tune/last`) says what was saved, removed or dropped.
 
 ## REST API
 
@@ -121,7 +133,7 @@ The controller exposes a REST API at `/api/v1/`. All endpoints return JSON.
 | DELETE | `/api/v1/memories/{index}` | Delete memory by index |
 | POST | `/api/v1/memories/{index}/select` | Move motor to memory position |
 | GET | `/api/v1/settings` | Export settings |
-| PUT | `/api/v1/settings` | Update settings |
+| PUT | `/api/v1/settings` | Update settings, including `tuneRangeLoKhz` / `tuneRangeHiKhz` and the per-band tune power in watts (`tunePower160`, `tunePower80`, `tunePower60`, `tunePower40`, …; 4–100) |
 | POST | `/api/v1/step/{dir}/{n}` | Step motor ±n steps (`dir`: `up` or `down`) |
 | GET | `/api/v1/motion` | Current motor speed and acceleration |
 | PUT | `/api/v1/motion` | Change speed and acceleration until the next restart (for testing) |

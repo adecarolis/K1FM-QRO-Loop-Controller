@@ -37,11 +37,80 @@ static unsigned long followSince = 0;
 
 // What the automatic selection last did, for the web page:
 // "memory", "interpolated", "nearest" (moved), "hold" (close enough),
-// "none" (no memory to go by), "tx" (waiting for the transmission to end).
+// "none" (no memory to go by), "tx" (waiting for the transmission to end),
+// "range" (the frequency is outside the loop's tuning range).
 const char *autoState = "";
 uint32_t    autoKhz = 0;
 
 static long learnedHalfWindow(uint32_t khz);
+static int  bandOf(uint32_t khz);
+
+// ── Loop tuning range and per-band tune power ────────────────────────────────
+// The loop only resonates between these two frequencies: outside them a tune
+// is refused and the motor does not follow the radio.
+// The tune power is the highest power a tune ends with on that band, in
+// watts on a 100 W radio.  4 = the low-power sweep only.
+#define TUNE_RANGE_LO_KEY "range_lo"
+#define TUNE_RANGE_HI_KEY "range_hi"
+static const uint32_t TUNE_RANGE_LO_DEFAULT = 1300, TUNE_RANGE_HI_DEFAULT = 6100;
+static const int      TUNE_BASE_WATTS = 4;
+const int TUNE_BANDS[] = {160, 80, 60, 40, 30, 20, 0};   // 0 = everything above
+const int TUNE_BAND_COUNT = sizeof(TUNE_BANDS) / sizeof(TUNE_BANDS[0]);
+static uint32_t rangeLoKhz = 0, rangeHiKhz = 0;          // 0 = not read yet
+static int      bandWatts[sizeof(TUNE_BANDS) / sizeof(TUNE_BANDS[0])];
+static bool     tuneSettingsLoaded = false;
+
+static long storedLong(const char *key, long fallback) {
+    return preferences.isKey(key) ? retrieveLong(key, fallback) : fallback;
+}
+static void loadTuneSettings() {
+    if (tuneSettingsLoaded) return;
+    rangeLoKhz = storedLong(TUNE_RANGE_LO_KEY, TUNE_RANGE_LO_DEFAULT);
+    rangeHiKhz = storedLong(TUNE_RANGE_HI_KEY, TUNE_RANGE_HI_DEFAULT);
+    for (int i = 0; i < TUNE_BAND_COUNT; i++) {
+        bandWatts[i] = constrain(storedLong(("tpw" + String(TUNE_BANDS[i])).c_str(), TUNE_BASE_WATTS), (long)TUNE_BASE_WATTS, 100L);
+    }
+    tuneSettingsLoaded = true;
+}
+uint32_t tuneRangeLo() { loadTuneSettings(); return rangeLoKhz; }
+uint32_t tuneRangeHi() { loadTuneSettings(); return rangeHiKhz; }
+bool inTuneRange(uint32_t khz) { loadTuneSettings(); return khz >= rangeLoKhz && khz <= rangeHiKhz; }
+bool setTuneRange(uint32_t lo, uint32_t hi) {
+    if (lo < 100 || hi > 60000 || lo >= hi) return false;
+    loadTuneSettings();
+    if (lo != rangeLoKhz) storeLong(TUNE_RANGE_LO_KEY, lo);
+    if (hi != rangeHiKhz) storeLong(TUNE_RANGE_HI_KEY, hi);
+    rangeLoKhz = lo; rangeHiKhz = hi;
+    return true;
+}
+int tunePowerWatts(int band) {
+    loadTuneSettings();
+    for (int i = 0; i < TUNE_BAND_COUNT; i++) if (TUNE_BANDS[i] == band) return bandWatts[i];
+    return TUNE_BASE_WATTS;
+}
+// How many steps the dip moves up once the antenna is warm at the band's tune
+// power, learned by the tuner's power step ("hot<band>" keys).
+static const long NO_WARM_SHIFT = -100000;
+bool warmShiftKnown(int band, long &steps) {
+    steps = storedLong(("hot" + String(band)).c_str(), NO_WARM_SHIFT);
+    return steps != NO_WARM_SHIFT;
+}
+bool setTunePowerWatts(int band, int watts) {
+    if (watts < TUNE_BASE_WATTS || watts > 100) return false;
+    loadTuneSettings();
+    for (int i = 0; i < TUNE_BAND_COUNT; i++) {
+        if (TUNE_BANDS[i] != band) continue;
+        if (bandWatts[i] != watts) {
+            storeLong(("tpw" + String(band)).c_str(), watts);
+            // the shift belongs to the old power
+            String key = "hot" + String(band);
+            if (preferences.isKey(key.c_str())) preferences.remove(key.c_str());
+        }
+        bandWatts[i] = watts;
+        return true;
+    }
+    return false;
+}
 
 // Simple JSON helper functions to avoid ArduinoJson dependency
 float extractJsonFloat(const String& json, const String& key) {
@@ -328,6 +397,12 @@ static AutoAction decideFollow(uint32_t khz, uint32_t refKhz, long motor, long t
 static void followRadio() {
     long target;
     const char *why;
+    if (!inTuneRange(currentFrequency)) {
+        // the loop cannot resonate here: leave the motor where it is
+        autoKhz = currentFrequency;
+        autoState = "range";
+        return;
+    }
     // a third of the sweep half-window = half the dip width at SWR 1.4
     AutoAction a = decideFollow(currentFrequency, positionedKhz, stepper.currentPosition(), learnedHalfWindow(currentFrequency) / 3, target, why);
     autoKhz = currentFrequency;
@@ -642,6 +717,25 @@ float getPowerByWfweb() {
 //      band's window learned: memories up to 150 steps off on 80 m and 200
 //      on 160 m converge within ~1 step in 6-16 s of carrier.
 //   6. Approach the centre from below, read the final SWR, unkey.
+//   7. Power step, only on a band whose tune power is set above 4 W.  On
+//      160 m the dip drops 2.3 kHz (27 steps) in the first 3-4 s of a 100 W
+//      carrier and then holds; it comes back in about two minutes (measured
+//      2026-12-05).  So a 4 W centre is not where the antenna sits while
+//      transmitting, and memories on such a band hold the warm position.
+//      After the 4 W centre is confirmed: key once at the band's tune power
+//      (never above the power the radio was set to).  For TRIM_WARMUP_MS
+//      the motor follows the dip: it can only move up while the antenna
+//      warms, so whenever SWR reaches TRIM_FOLLOW_SWR the motor steps up.
+//      That keeps the radio at full power and the motor near the dip.
+//      Then, with the dip standing still: down to the lower flank and one
+//      slow pass (~20 steps/s) up through the dip, turning at
+//      TRIM_STOP_SWR; the centre is the midpoint of the two crossings less
+//      the meter lag; approach from below and confirm.  About 10 s of
+//      carrier.  How far the dip moved is remembered per band, roughly (it
+//      differs across the band).  A power step that fails leaves the motor
+//      on the 4 W centre and nothing is saved.
+//      Before the 4 W part, a motor parked on the memory (the warm
+//      position) is moved down by the shift, where the cold dip is.
 //
 // Every carrier is bounded by TUNE_MAX_CARRIER_MS and PTT-off is retried
 // until wfweb confirms it.  A carrier that produces no RF power (radio
@@ -674,6 +768,25 @@ static const float    TUNE_DESCENT_SPEEDUP    = 2.0f;    // descent sweeps run a
 static const float    TUNE_DESCENT_RISE       = 0.6f;    // stop the descent this far above its lowest SWR
 static const float    TUNE_METER_LAG_S        = 0.2f;    // SWR reading lags the motor by about this
 static const long     TUNE_MEMORY_AVERAGE_WINDOW = 8;    // steps: blend with the memory inside this
+// Power steps (bands with a tune power above 4 W, see "5b" in the tuner):
+static const float    TRIM_STOP_SWR           = 1.7f;    // a power-step sweep turns back at this SWR
+static const float    TRIM_MAX_START_SWR      = 3.0f;    // the follower gives up if SWR stays at or above this ...
+static const unsigned long TRIM_MAX_HIGH_SWR_MS = 2000;  // ... for this long
+static const unsigned long TRIM_MAX_CARRIER_MS = 15000;  // hard cap for the power step
+static const unsigned long TRIM_WARMUP_MS     = 4000;    // the dip stops moving about this long after key-up at power
+static const float    TRIM_FOLLOW_SWR         = 1.3f;    // while warming up, step after the dip when SWR reaches this
+static const long     TRIM_FOLLOW_MAX_STEPS   = 100;     // furthest the follower goes from the 4 W centre
+static const float    TRIM_UP_PASS_LAG_STEPS  = 2.0f;    // an up pass at ~20 steps/s reads the dip this much too high
+                                                         // (half the up/down difference of 2026-12-05, less half the backlash)
+static const long     TRIM_SETTLED_STEPS      = 4;       // a stored shift or a parking error smaller than this is ignored
+// The dip is narrower at power (about 30 steps at 100 W on 160 m) and the
+// meter gives 5 readings a second: at the 4 W sweep speed of that band (66
+// steps/s) only two or three readings fell inside it and the centres of the
+// up and down passes were 18 steps apart (2026-12-05).  ~20 steps/s gives a
+// reading every 4 steps.
+static const long     TRIM_SPEED_WINDOW       = 23;      // sweepCollect speed scale: 30 * 23/35 steps/s
+static const float    TRIM_CONFIRM_ABOVE_MIN  = 0.2f;    // accept the new centre up to this above the sweep's lowest SWR
+static const float    TRIM_MAX_CONFIRM_SWR    = 1.5f;    // ... but never above this
 
 struct SweepSample {
     long  pos;
@@ -692,7 +805,7 @@ static int sweepUpN = 0, sweepDownN = 0;
 static int bandOf(uint32_t khz) {
     if (khz < 2500)  return 160;
     if (khz < 4500)  return 80;
-    if (khz < 6000)  return 60;
+    if (khz < 6500)  return 60;   // the loop tops out a little above 6 MHz: no separate group for that
     if (khz < 8500)  return 40;
     if (khz < 12000) return 30;
     if (khz < 16000) return 20;
@@ -819,7 +932,7 @@ static bool pttOffVerified() {
 // Key only if the radio confirms it is on the expected frequency, in the tune
 // mode and at tune power: the operator's own setting may be 100 W, and the
 // antenna may be far off resonance.  The settings take a moment to apply.
-static bool readyToKey() {
+static bool readyToKey(int exactRf = -1) {
     String why = "radio unreachable";
     for (int i = 0; i < 10; i++) {
         if (tuneAbortRequested) return false;
@@ -830,8 +943,9 @@ static bool readyToKey() {
         float power = extractJsonFloat(payload, "rfPower");
         why = extractJsonString(payload, "mode") + " " + String(khz) + " kHz power " + String(power, 0);
         if (khz != tuneKhz || extractJsonBool(payload, "transmitting")) break;
-        if (extractJsonString(payload, "mode") == TUNE_MODE && power >= 0 &&
-            power <= lroundf(TUNE_POWER * 255.0f) + 1) return true;
+        if (extractJsonString(payload, "mode") != TUNE_MODE || power < 0) continue;
+        // a power step needs exactly its own power, the first carrier at most tune power
+        if (exactRf >= 0 ? fabsf(power - exactRf) <= 1 : power <= lroundf(TUNE_POWER * 255.0f) + 1) return true;
     }
     report("not keying, radio reports " + why);
     return false;
@@ -862,8 +976,12 @@ static void tuneMoveFromBelow(long pos) {
 // it stops (decelerating) as soon as SWR has passed through a dip and risen
 // TUNE_DESCENT_RISE above its lowest reading, and sets *wrongWay if SWR only
 // grows (the dip is the other way).
+//
+// With `stopAbove` set the sweep turns back at a flank: it stops once SWR has
+// been below that level and reaches it again, or, when it started above the
+// level, as soon as SWR clearly rises (the dip is behind).
 static int sweepCollect(long to, long halfWindow, SweepSample *buf, unsigned long deadline, volatile int *live,
-                        bool descent = false, bool *wrongWay = nullptr) {
+                        bool descent = false, bool *wrongWay = nullptr, float stopAbove = 0) {
     *live = 0;
     int n = 0, noPower = 0, readFailures = 0;
     float lowest = 99;
@@ -884,9 +1002,12 @@ static int sweepCollect(long to, long halfWindow, SweepSample *buf, unsigned lon
         }
         long after = stepper.currentPosition();
         if (power < TUNE_MIN_POWER) {
-            if (++noPower > 5) { stepper.stop(); stepper.runToPosition(); return -3; }
+            // about a second without RF, not a single dropped reading
+            if (++noPower > 10) { stepper.stop(); stepper.runToPosition(); return -3; }
+            tuneDelay(TUNE_SAMPLE_INTERVAL_MS);
             continue;
         }
+        noPower = 0;
         if (n < SWEEP_MAX_SAMPLES) {
             buf[n].pos = (before + after) / 2;
             buf[n].swr = swr;
@@ -903,6 +1024,16 @@ static int sweepCollect(long to, long halfWindow, SweepSample *buf, unsigned lon
                          (swr > buf[0].swr + 1.0f || labs(after - from) >= 2 * halfWindow);
             if (passedDip || worse || n >= SWEEP_MAX_SAMPLES) {
                 if (worse && wrongWay) *wrongWay = true;
+                stepper.stop();
+                stepper.runToPosition();
+                break;
+            }
+        }
+        if (stopAbove > 0 && n > 0) {
+            lowest = min(lowest, swr);
+            bool pastFlank = lowest < stopAbove && swr >= stopAbove;
+            bool rising = lowest >= stopAbove && swr > buf[0].swr + 0.3f;
+            if (pastFlank || rising || n >= SWEEP_MAX_SAMPLES) {
                 stepper.stop();
                 stepper.runToPosition();
                 break;
@@ -1133,6 +1264,12 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     }
 
     tuneKhz = currentFrequency;
+    if (!measureOnly && !inTuneRange(tuneKhz)) {
+        report(String(tuneKhz) + " kHz is outside the loop's range (" + String(tuneRangeLo()) + "-"
+               + String(tuneRangeHi()) + " kHz), tune refused");
+        tuneOutcome = "out of range";
+        return 0;
+    }
 
     // ── 3. Low-power carrier settings ─────────────────────────────────────────
     setModeByWfweb(TUNE_MODE, TUNE_FILTER);
@@ -1144,6 +1281,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     long  bestPos = stepper.currentPosition();
     bool  found = false;
     bool  alreadyTuned = false;   // SWR was already at the bottom of the dip
+    bool  powerStepFailed = false; // a power step did not complete (the earlier result stands)
     float dipWidth = -1;   // measured dip width at the crossing level, for learning
 
     if (measureOnly) {
@@ -1207,19 +1345,48 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
             return m;
         };
 
+        // Power step: tune power of this band, never above the radio's own setting.
+        int  band = bandOf(tuneKhz);
+        int  topWatts = min(tunePowerWatts(band), (int)lroundf(savedPower * 100.0f));
+        long warmShift = 0;
+        bool shiftKnown = topWatts > TUNE_BASE_WATTS + 1 && warmShiftKnown(band, warmShift);
+
         if (key()) {
             float swr0 = readHere();
             const char *why;
             long target = preposition ? positionForFrequency(currentFrequency, &why) : -1;
+            // Memories of this band hold the warm position: the cold dip is
+            // lower by the shift.  A motor parked on the memory goes there
+            // unless the antenna is still warm (SWR good where it is).
+            bool parked = false;
+            if (target >= 0 && shiftKnown && warmShift > TRIM_SETTLED_STEPS) {
+                parked = labs(startPos - target) <= TRIM_SETTLED_STEPS;
+                target = max(0L, target - warmShift);
+            }
             if (!found && !noRf && !notReady && !tuneAbortRequested && target >= 0 && target != startPos &&
-                (swr0 < 0 || swr0 >= TUNE_MAX_DIP_SWR)) {
+                (swr0 < 0 || swr0 >= TUNE_MAX_DIP_SWR || parked)) {
                 // Not near the dip.  Move without a carrier: it may be a long way.
                 unkey();
                 if (unkeyed) {
-                    report("pre-position to " + String(target) + " (" + why + ")");
+                    report("pre-position to " + String(target) + " (" + why
+                           + (shiftKnown && warmShift > TRIM_SETTLED_STEPS ? ", less the warm shift of " + String(warmShift) : "") + ")");
+                    long parkedAt = startPos;
                     tuneMoveFromBelow(target);
                     startPos = centre0 = bestSeenPos = bestPos = target;
-                    if (!tuneAbortRequested && key()) readHere();
+                    float swr1 = (!tuneAbortRequested && key()) ? readHere() : -1;
+                    // The memory was not a warm position after all (saved by
+                    // a 4 W tune): SWR is worse down here.  Go back and
+                    // search from where the motor was parked (seen on 1917
+                    // kHz, 2026-12-05: 1.86 parked, 4.24 after moving down).
+                    if (parked && swr0 > 0 && swr1 > swr0 && keyed && !found && !noRf && !notReady && !tuneAbortRequested) {
+                        unkey();
+                        if (unkeyed) {
+                            report("  worse here, back to " + String(parkedAt));
+                            tuneMoveFromBelow(parkedAt);
+                            startPos = centre0 = bestSeenPos = bestPos = parkedAt;
+                            if (!tuneAbortRequested && key()) readHere();
+                        }
+                    }
                 }
             }
         }
@@ -1405,6 +1572,142 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
             if (n == 3)      result = max(min(r[0], r[1]), min(max(r[0], r[1]), r[2]));
             else if (n > 0)  result = r[0];
         }
+        // ── 5b. Power steps (see 7 in the description above) ──────────────────
+        if (found && result > 0 && result <= TUNE_TARGET_SWR && topWatts > TUNE_BASE_WATTS + 1 &&
+            !noRf && !notReady && !tuneAbortRequested) {
+            int steps[1] = {topWatts}, nSteps = 1;
+            for (int si = 0; si < nSteps && !powerStepFailed && !tuneAbortRequested; si++) {
+                int watts = steps[si];
+                int rf = (int)lroundf(watts * 2.55f);
+                String at = " at " + String(watts) + " W";
+                auto fail = [&](const String& why) { report("power step" + at + " failed: " + why); powerStepFailed = true; };
+                unkey();
+                if (!unkeyed) break;
+                setPowerByWfweb(rf / 255.0f);
+                if (!readyToKey(rf)) { if (!tuneAbortRequested) fail("the radio did not confirm the power"); break; }
+                setTransmitByWfweb(true);
+                keyed = true;
+                keyTime = millis();
+                deadline = keyTime + TRIM_MAX_CARRIER_MS;
+                tuneDelay(TUNE_KEYUP_SETTLE_MS);
+
+                // median of three readings; `limit` W or more means the power is not what was set
+                auto readMedian = [&](float limit) -> float {
+                    float swr, power, r[3];
+                    int n = 0;
+                    for (int i = 0; i < 6 && n < 3 && millis() < deadline; i++) {
+                        if (readMeters(swr, power)) {
+                            if (power > limit) return -2;
+                            if (power >= TUNE_MIN_POWER) r[n++] = swr;
+                        }
+                        tuneDelay(60);
+                    }
+                    if (n < 3) return -1;
+                    return max(min(r[0], r[1]), min(max(r[0], r[1]), r[2]));
+                };
+                float limit = watts * 1.3f + 10;
+
+                // Follow the dip while the antenna warms up: it only moves
+                // up, so a rising SWR means the motor has to step up too.
+                // This keeps SWR low, so the radio stays at full power and
+                // the antenna really warms up, and it leaves the motor near
+                // the dip.  It does not have to be exact: the sweep is.
+                long cold = stepper.currentPosition();
+                long cap = constrain(cold + TRIM_FOLLOW_MAX_STEPS, 0L, (long)stepper_endstop_steps);
+                bool tooMuch = false;
+                int readings = 0;
+                float firstSwr = 0;
+                unsigned long highSince = 0;   // SWR at or above TRIM_MAX_START_SWR since then
+                bool tooHigh = false;
+                while (millis() - keyTime < TRIM_WARMUP_MS && millis() < deadline && !tuneAbortRequested) {
+                    float swr, power;
+                    bool moved = false;
+                    if (readMeters(swr, power) && power >= TUNE_MIN_POWER) {
+                        if (power > limit) { tooMuch = true; break; }
+                        if (readings++ == 0) firstSwr = swr;
+                        if (swr < TRIM_MAX_START_SWR) highSince = 0;
+                        else if (!highSince) highSince = millis();
+                        else if (millis() - highSince > TRIM_MAX_HIGH_SWR_MS) { tooHigh = true; break; }
+                        long cur = stepper.currentPosition();
+                        if (swr >= TRIM_FOLLOW_SWR && cur < cap) {
+                            tuneMoveToPosition(min(cap, cur + (swr >= 2.5f ? 8L : swr >= 1.8f ? 6L : 4L)));  // further behind: bigger steps
+                            moved = true;
+                        }
+                    }
+                    // after a step, wait for a reading that has seen it
+                    tuneDelay(moved ? 250 : 100);
+                }
+                if (tuneAbortRequested) break;
+                if (tooMuch) { fail("more power than set"); break; }
+                if (tooHigh) { fail("SWR stayed too high while following the dip"); break; }
+                if (readings == 0) { fail("no SWR reading"); break; }
+                long followed = stepper.currentPosition() - cold;
+                report("SWR " + String(firstSwr, 2) + at + " when keyed, followed the dip " + String(followed) + " steps while warming up");
+
+                // The dip now stands still.  Down to the lower flank, then one
+                // slow pass up through the dip to the upper flank.
+                long c0 = stepper.currentPosition();
+                long lo = constrain(c0 - 2 * measureW, 0L, (long)stepper_endstop_steps);
+                long hi = constrain(c0 + 2 * measureW, 0L, (long)stepper_endstop_steps);
+                long speedW = min(measureW, TRIM_SPEED_WINDOW);
+                liveUpN = liveDownN = 0;
+                int nPre = sweepCollect(lo, speedW, sweepDown, deadline, &liveDownN, false, nullptr, TRIM_STOP_SWR);
+                int nUp = nPre;
+                liveDownN = 0;
+                if (nPre >= 0) {
+                    tuneDelay(TUNE_KEYUP_SETTLE_MS);
+                    tuneWindowLo = stepper.currentPosition();
+                    nUp = sweepCollect(hi, speedW, sweepUp, deadline, &liveUpN, false, nullptr, TRIM_STOP_SWR);
+                    tuneWindowHi = stepper.currentPosition();
+                }
+                stepper_set_motion(motionMaxSpeed, motionAcceleration);  // restore profile
+                if (nUp == -4 || tuneAbortRequested) break;
+                if (nUp < 0) { fail(nUp == -3 ? "no RF power" : nUp == -1 ? "ran out of carrier time" : "meter not answering"); break; }
+                memcpy(lastUp, sweepUp, sizeof(SweepSample) * nUp);
+                sweepUpN = nUp; sweepDownN = 0;
+
+                float minAll = 99;
+                for (int i = 0; i < nUp; i++) minAll = min(minAll, sweepUp[i].swr);
+                float level = min(minAll + TUNE_CROSSING_ABOVE_MIN, TRIM_STOP_SWR - 0.1f);
+                SweepResult u = analyzeSweep(sweepUp, nUp, level, 0.4f * speedW);
+                // At power the bottom of the dip does not always read 1.00.
+                float accept = min(max(TUNE_TARGET_SWR, minAll + TRIM_CONFIRM_ABOVE_MIN), TRIM_MAX_CONFIRM_SWR);
+                bool ok = u.hasL && u.hasR && minAll <= accept;
+                // One direction only: the readings lag the motor by a known
+                // amount at this speed.
+                float c = ok ? (u.xL + u.xR) / 2 - TRIM_UP_PASS_LAG_STEPS : 0;
+                tuneLevel = level;
+                tuneXL[0] = u.hasL ? u.xL : NAN; tuneXR[0] = u.hasR ? u.xR : NAN;
+                tuneXL[1] = tuneXR[1] = NAN;
+                report("power step" + at + " samples " + String(nUp) + ", level " + String(level, 2) + " crossings "
+                       + (u.hasL ? String(u.xL, 1) : "-") + "/" + (u.hasR ? String(u.xR, 1) : "-")
+                       + (ok ? " -> centre " + String(c, 1) + " (" + String(c - cold, 1) + " above the 4 W centre)" : ""));
+                if (!ok) { fail("flanks not found"); break; }
+                if (millis() >= deadline) { fail("ran out of carrier time"); break; }
+                long centre = constrain(lroundf(c), 0L, (long)stepper_endstop_steps);
+                tuneMoveFromBelow(centre);
+                tuneDelay(TUNE_KEYUP_SETTLE_MS);
+                float final = readMedian(limit);
+                if (tuneAbortRequested) break;
+                report("SWR " + String(final, 2) + at + " at " + String(centre));
+                if (final <= 0 || final > accept) { fail("SWR " + String(final, 2) + " at the new centre"); break; }
+                tuneCentre = c;
+                bestPos = centre;
+                result = final;
+                alreadyTuned = false;   // a centre was measured after all
+                // Remember roughly how far the dip moves on this band (it
+                // differs across the band: 27 steps at 1840 kHz, 66 at 1811).
+                // Only used to find the cold dip again before the next tune.
+                long measured = centre - cold;
+                long learned = shiftKnown ? lroundf((3 * warmShift + measured) / 4.0f) : measured;
+                if (!shiftKnown || learned != warmShift) storeLong(("hot" + String(band)).c_str(), learned);
+            }
+            if (powerStepFailed) {
+                // back to the 4 W centre, without a carrier
+                unkey();
+                if (unkeyed && stepper.currentPosition() != bestPos) tuneMoveFromBelow(bestPos);
+            }
+        }
         unkey();
         tuneCarrierMs = carrierBefore;
         report("carrier time " + String(tuneCarrierMs) + " ms");
@@ -1452,15 +1755,14 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     }
 
     // ── 7. Persist (only a confirmed good result) ─────────────────────────────
-    if (!measureOnly && found && !alreadyTuned && save && result > 0 && result <= TUNE_TARGET_SWR) {
+    if (!measureOnly && found && !alreadyTuned && !powerStepFailed && save && result > 0 && result <= TUNE_TARGET_SWR) {
         if (dipWidth > 0) learnHalfWindow(currentFrequency, dipWidth);
-        if (saveTunedMemory(bestPos, currentFrequency, TUNE_MEMORY_AVERAGE_WINDOW)) {
-            report("saved " + String(currentFrequency) + " kHz");
-        } else {
-            report("memory full, result not saved");
-        }
+        String note;
+        saveTunedMemory(bestPos, currentFrequency, TUNE_MEMORY_AVERAGE_WINDOW, learnedHalfWindow(currentFrequency) / 3, note);
+        report(note);
     }
-    if (!measureOnly && alreadyTuned && save) {
+    if (!measureOnly && powerStepFailed && save) report("power step failed, nothing saved");
+    if (!measureOnly && alreadyTuned && !powerStepFailed && save) {
         // No centre was measured, only that SWR is good here.  Create a
         // missing memory; update an existing one only if it is off by more
         // than half the dip width (SWR 1.4), so that a good, centred memory
@@ -1470,11 +1772,10 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
         long off = exists ? labs(memoryArray[nearest].steps - bestPos) : 0;
         if (exists && off <= learnedHalfWindow(currentFrequency) / 3) {
             report("memory still good (" + String(off) + " steps away), left as it is");
-        } else if (saveTunedMemory(bestPos, currentFrequency, 0)) {
-            report(exists ? "memory was " + String(off) + " steps off, updated"
-                          : "saved new memory " + String(currentFrequency) + " kHz");
         } else {
-            report("memory full, result not saved");
+            String note;
+            saveTunedMemory(bestPos, currentFrequency, 0, learnedHalfWindow(currentFrequency) / 3, note);
+            report(note);
         }
     }
     if (!measureOnly && found && result > 0 && result <= TUNE_TARGET_SWR) {
@@ -1488,6 +1789,7 @@ float findMinimumSWRByWfweb(bool measureOnly, bool save, bool preposition) {
     else if (notReady)                 tuneOutcome = "radio not ready";
     else if (measureOnly)              tuneOutcome = result > 0 ? "measured" : "no rf";
     else if (result == -1 && !found)   tuneOutcome = "no rf";
+    else if (found && powerStepFailed) tuneOutcome = "power step failed";
     else if (alreadyTuned)             tuneOutcome = "already tuned";
     else if (found)                    tuneOutcome = "ok";
     else                               tuneOutcome = "not found";
@@ -1570,6 +1872,8 @@ static void showTuneResultOnLcd() {
     String line1, line2;
     if (tuneOutcome == "ok")              { line1 = "TUNED"; line2 = "SWR " + String(tuneLastResult, 2); }
     else if (tuneOutcome == "already tuned") { line1 = "ALREADY TUNED"; line2 = "SWR " + String(tuneLastResult, 2); }
+    else if (tuneOutcome == "power step failed") { line1 = "TUNED LOW POWER"; line2 = "POWER STEP FAIL"; }
+    else if (tuneOutcome == "out of range") { line1 = "OUT OF RANGE"; line2 = "TUNE REFUSED"; }
     else if (tuneOutcome == "measured")   { line1 = "SWR " + String(tuneLastResult, 2); }
     else if (tuneOutcome == "not found")  { line1 = "NO DIP FOUND"; if (tuneLastResult > 0) line2 = "BEST SWR " + String(tuneLastResult, 2); }
     else if (tuneOutcome == "aborted")    { line1 = "TUNE ABORTED"; }
