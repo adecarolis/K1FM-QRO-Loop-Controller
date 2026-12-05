@@ -160,6 +160,11 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line-2); border-bottom-wid
 .tune-actions .btn.primary, #abortBtn { flex: 2; }
 #swrBtn { flex: 1; max-width: 170px; }
 #abortBtn { color: #fff; background: #c92a2a; border-color: #c92a2a; }
+/* While a tune runs: a stripe that keeps moving along the bottom of ABORT, and a seconds counter in its text. */
+#abortBtn { position: relative; overflow: hidden; font-variant-numeric: tabular-nums; }
+#abortBtn::after { content: ""; position: absolute; left: 0; bottom: 0; width: 30%; height: 6px; background: #fff; opacity: .85;
+  animation: tune-run 1.1s linear infinite; }
+@keyframes tune-run { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
 .chart-empty { color: var(--faint); font-size: 13px; padding: 18px 4px 6px; }
 .tune-line { display: flex; align-items: center; gap: 10px; margin-top: 12px; min-height: 36px; }
 .tune-state { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; line-height: 1.35; }
@@ -590,6 +595,9 @@ function render() {
   if (S.dockBusy && !busyNow) S.tuneGuard = Date.now() + 2000;   // a late tap on ABORT must not start a tune
   $("tuneBtn").disabled = busyNow || !c.wfwebActive || Date.now() < (S.tuneGuard || 0); $("swrBtn").disabled = busyNow || !c.wfwebActive;
   $("abortBtn").hidden = !busyNow; $("tuneBtn").hidden = busyNow;
+  if (busyNow && !S.tuneSince) S.tuneSince = Date.now();
+  if (!busyNow) S.tuneSince = 0;
+  else $("abortBtn").textContent = "ABORT \u00b7 tuning " + Math.round((Date.now() - S.tuneSince) / 1000) + " s";
   document.querySelectorAll(".mem .pick").forEach(b => b.disabled = busyNow);
   if (busyNow !== S.dockBusy) {        // the curve opens by itself while tuning
     if (busyNow) { clearTimeout(S.dockT); openCurve(true); }
